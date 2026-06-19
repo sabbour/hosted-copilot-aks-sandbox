@@ -1,0 +1,111 @@
+# Deployment for the copilot-shim — the HTTP shim that allocates/tears down
+# per-session sandbox pods on behalf of the GitHub Copilot CLI.
+#
+# NOTE: The shim reads pod-template.yaml from the shim-config ConfigMap (mounted
+# at /etc/shim/pod-template.yaml) and performs literal string substitution of
+# SESSION_ID and REPO_URL_PLACEHOLDER at runtime before calling the K8s API.
+# These placeholders are NOT handled by Kubernetes.
+#
+# The shim exposes GET /healthz for liveness/readiness probes.
+# Ensure server.js handles this route (200 OK, empty body is fine).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: copilot-shim
+  namespace: copilot-sandbox
+  labels:
+    app: copilot-shim
+    app.kubernetes.io/part-of: copilot-sandbox
+spec:
+  replicas: 1  # Single writer — sessions are tracked in-memory.
+  selector:
+    matchLabels:
+      app: copilot-shim
+  template:
+    metadata:
+      labels:
+        app: copilot-shim
+        app.kubernetes.io/part-of: copilot-sandbox
+    spec:
+      serviceAccountName: shim-sa
+      # SECURITY (PSS `restricted`): the shim image already runs as non-root uid
+      # 1001 (shim/Dockerfile). These contexts make the pod `restricted`-PSS
+      # compatible so it schedules in a `restricted`-enforced namespace.
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1001
+        runAsGroup: 1001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: shim
+          image: copilot-sandbox-shim:e2e2
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault
+          ports:
+            - name: http
+              containerPort: 7777
+          env:
+            - name: PORT
+              value: "7777"
+            - name: K8S_MODE
+              value: "true"
+            - name: POD_NAMESPACE
+              value: copilot-sandbox
+            # agent-sandbox served version (matches the installed v0.4.6 controller).
+            - name: SANDBOX_API_VERSION
+              value: v1alpha1
+            # Post-bind /message + /events route through the agent-sandbox router
+            # (header-addressed: X-Sandbox-ID + X-Sandbox-Port:8080). This points at
+            # the in-cluster router Service directly (shim→router→pod). Swap for the
+            # Traefik Gateway address to also traverse the Gateway/HTTPRoute hop.
+            - name: GATEWAY_BASE_URL
+              # Route post-bind /message + /events THROUGH the Traefik Gateway
+              # (Gateway -> HTTPRoute sandbox-router-route -> sandbox-router-svc:8080
+              # -> pod), NOT straight at the router Service. The traefik Service in
+              # kube-system exposes :80 -> web entryPoint (:8000) which the Gateway
+              # listener binds. Was http://sandbox-router-svc.sandbox-router.svc:8080
+              # (direct router, bypassed the Gateway hop). Repointed by Basher
+              # 2026-06-18 to prove the Gateway hop (H2).
+              value: http://traefik.kube-system.svc.cluster.local:80
+            - name: POD_IMAGE
+              value: copilot-sandbox-pod:latest
+            - name: POD_TEMPLATE_PATH
+              value: /etc/shim/pod-template.yaml
+          volumeMounts:
+            - name: shim-config
+              mountPath: /etc/shim/pod-template.yaml
+              subPath: pod-template.yaml
+              readOnly: true
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "128Mi"
+            limits:
+              cpu: "500m"
+              memory: "256Mi"
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 7777
+            initialDelaySeconds: 5
+            periodSeconds: 15
+            timeoutSeconds: 3
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: 7777
+            initialDelaySeconds: 3
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+      volumes:
+        - name: shim-config
+          configMap:
+            name: shim-config

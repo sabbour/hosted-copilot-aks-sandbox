@@ -1,0 +1,19 @@
+# The sandbox-router Dockerfile does:
+#   COPY requirements.txt .
+#   COPY sandbox_router.py .
+# Only those two files are needed in the build context.
+
+# Kubernetes manifests — not part of the app
+sandbox_router.deploy.yaml
+
+# Python bytecode caches
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# Docs
+README*.md
+
+# Git internals
+.git/

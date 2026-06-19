@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="utf-8">
+    <title>Authenticating…</title>
+    <!--
+        MSAL popup/redirect landing page.
+        No hash-based routing here — MSAL reads the hash directly.
+        Register this URL as a SPA redirect URI in Entra:
+          https://<admin-host>/auth.html
+    -->
+    <script src="https://cdn.jsdelivr.net/npm/@azure/msal-browser@2/lib/msal-browser.min.js"></script>
+</head>
+<body>
+<script>
+(function () {
+    if (typeof msal === 'undefined') return;
+    var msalInstance = new msal.PublicClientApplication({
+        auth: {
+            clientId: '2cfbe99c-9192-4948-9389-03a9b3efe717',
+            authority: 'https://login.microsoftonline.com/72f988bf-86f1-41af-91ab-2d7cd011db47',
+            redirectUri: window.location.origin + '/auth.html'
+        },
+        cache: { cacheLocation: 'localStorage', storeAuthStateInCookie: false }
+    });
+    // This call completes the popup handshake and closes the window.
+    msalInstance.handleRedirectPromise().catch(function (e) {
+        console.error('[auth.html] handleRedirectPromise error:', e);
+    });
+})();
+</script>
+</body>
+</html>

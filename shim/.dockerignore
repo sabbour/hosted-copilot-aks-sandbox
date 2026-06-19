@@ -1,0 +1,23 @@
+# The shim Dockerfile does: COPY server.js ./
+# Only server.js is needed in the build context.
+
+# Dev and test scripts
+*.ps1
+*.cmd
+test-auth.js
+
+# Docs and local config
+README.md
+.gitignore
+
+# Hypothetical node artifacts (shim is zero-dep, but guard anyway)
+node_modules/
+npm-debug.log*
+.npm/
+
+# Logs and local run artifacts
+*.log
+shim-logs/
+
+# Git internals
+.git/

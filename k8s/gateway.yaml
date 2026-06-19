@@ -1,0 +1,43 @@
+# Gateway — single static entry address that fronts the agent-sandbox router.
+#
+# This is the Gateway API *custom resource*. Traefik v3 (K3s built-in) acts as
+# the Gateway controller and manages the data plane. This file declares the
+# Gateway that the router's HTTPRoute (httproute.yaml) attaches to.
+#
+# Confirmed live request path (e2e verified 2026-06-18):
+#   shim (GATEWAY_BASE_URL=http://traefik.kube-system.svc.cluster.local:80)
+#       -> /message + /events -> this Gateway (copilot-sandbox-gateway)
+#       -> HTTPRoute (sandbox-router-route) -> sandbox-router-svc:8080
+#          (ns copilot-sandbox, cross-ns allowed via ReferenceGrant)
+#       -> pod:8080 -> router reads X-Sandbox-ID -> <id>.<ns>.svc.cluster.local:8080
+# The Gateway IS on the hot path. Gateway status: Programmed=True.
+#
+# ┌─ CONFIRMED: gatewayClassName: traefik ──────────────────────────────────────┐
+# │ Confirmed live 2026-06-18: `traefik` GatewayClass is Programmed=True on     │
+# │ this K3s cluster. Traefik v3 implements Gateway API natively — no            │
+# │ experimental/Gateway provider flag required.                                 │
+# └─────────────────────────────────────────────────────────────────────────────┘
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: copilot-sandbox-gateway
+  namespace: copilot-sandbox
+  labels:
+    app.kubernetes.io/part-of: copilot-sandbox
+spec:
+  gatewayClassName: traefik   # CONFIRMED live 2026-06-18 — Programmed=True on K3s (see box above)
+  listeners:
+    - name: http
+      protocol: HTTP
+      # Traefik matches a Gateway listener to a static entryPoint BY PORT NUMBER.
+      # K3s Traefik's `web` entryPoint binds :8000 internally (the traefik Service
+      # maps Service port 80 -> targetPort web/8000). A listener on :80 fails with
+      # "no matching entryPoint for port 80" (PortUnavailable). Use 8000 so this
+      # listener binds the `web` entryPoint; in-cluster clients still reach it via
+      # the traefik Service on :80. Verified live 2026-06-18 (Basher).
+      port: 8000
+      allowedRoutes:
+        namespaces:
+          # Only attach routes from this same namespace (the router + its HTTPRoute
+          # live in copilot-sandbox). Widen to `Selector`/`All` if the router moves.
+          from: Same

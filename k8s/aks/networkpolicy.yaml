@@ -1,0 +1,260 @@
+# NetworkPolicy (AKS overlay) — AKS-appropriate equivalents of the k3d base
+# k8s/networkpolicy.yaml (3 policies) + k8s/shim-networkpolicy.yaml (1 policy),
+# consolidated here for the self-contained AKS deployment option.
+#
+# WHAT CHANGES vs THE k3d BASE:
+#   - Policies 1-3 (default-deny ingress, scoped :8080 ingress, egress allow-list) are
+#     functionally IDENTICAL to k8s/networkpolicy.yaml — the shim/router/DNS selectors
+#     are namespace-portable and unchanged.
+#   - Policy 4 REPLACES the k3d `allow-traefik-to-shim-7777`: on AKS the ingress data
+#     plane is the Istio application-routing gateway, NOT Traefik in kube-system, so
+#     the source selector differs (see the box on policy 4).
+#
+# ENFORCEMENT: AKS network policy is enforced by the cluster's network-policy engine
+# (Azure NPM / Cilium, selected at cluster create — Basher owns that flag). Unlike the
+# k3d/flannel caveat, AKS with a policy engine actually enforces these. Kata pods are
+# still subject to NetworkPolicy (it is enforced at the host CNI), and Kata does NOT
+# use host networking, so pod-level selectors apply normally.
+#
+# Selectors used below:
+#   sandbox/warm pods -> app: copilot-sandbox   (sandbox-template-kata.yaml podTemplate)
+#   shim pod          -> app: copilot-shim       (shim.yaml)
+#   namespace label   -> kubernetes.io/metadata.name: <ns> (kubelet-set built-in)
+---
+# 1) DEFAULT-DENY all ingress in the namespace. Empty podSelector = every pod;
+#    Ingress policyType with no rules = deny all inbound. Anything we allow must be
+#    re-permitted by a more specific policy below (policies are additive).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-ingress
+  namespace: copilot-sandbox
+  labels:
+    app.kubernetes.io/part-of: copilot-sandbox
+spec:
+  podSelector: {}            # all pods in the namespace
+  policyTypes:
+    - Ingress
+  # no ingress rules => deny all ingress
+---
+# 2) ALLOW ingress to the sandbox/warm pods on :8080 ONLY from the shim (and the
+#    sandbox-router). This authenticates the binder at the NETWORK layer
+#    (bind-contract §5.2.2). The router proxies SESSION traffic (/message, /events)
+#    to pods on :8080; it must NEVER be on the /bind path (/bind stays shim->pod
+#    direct). Same selectors as the k3d base — both the shim (same ns) and the router
+#    (ns sandbox-router) are namespace-portable.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-shim-to-sandbox-8080
+  namespace: copilot-sandbox
+  labels:
+    app.kubernetes.io/part-of: copilot-sandbox
+spec:
+  podSelector:
+    matchLabels:
+      app: copilot-sandbox    # the warm/session pods
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        # The shim is the legitimate binder: it POSTs /bind and proxies /message,
+        # /events, /health. Match it by namespace + pod label.
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: copilot-sandbox
+          podSelector:
+            matchLabels:
+              app: copilot-shim
+        # The sandbox-router proxies SESSION traffic (/message, /events) to pods on
+        # :8080 by X-Sandbox-ID. Router pod label `app=sandbox-router` in namespace
+        # `sandbox-router` (Basher deploys it there, same as the k3d path).
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: sandbox-router
+          podSelector:
+            matchLabels:
+              app: sandbox-router
+      ports:
+        - protocol: TCP
+          port: 8080                # hard contract — CopilotSession binds :8080
+---
+# 3) EGRESS allow-list for the sandbox/warm pods. Default-deny egress + explicitly
+#    permit only (a) DNS and (b) the GitHub API / Copilot endpoints the SDK needs.
+#    Limits where a compromised pod can send an exfiltrated GitHub token (T2).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: sandbox-egress-allowlist
+  namespace: copilot-sandbox
+  labels:
+    app.kubernetes.io/part-of: copilot-sandbox
+spec:
+  podSelector:
+    matchLabels:
+      app: copilot-sandbox
+  policyTypes:
+    - Egress
+  egress:
+    # (a) DNS resolution — required for the pod to resolve api.github.com etc. and
+    #     in-cluster service FQDNs. UDP+TCP/53 to CoreDNS (kube-system).
+    - to:
+        - namespaceSelector: {}      # CoreDNS runs in kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    # (b) GitHub API / Copilot endpoints over HTTPS for the SDK plus the git remote.
+    #
+    #     ⚠ CONFIRM THE EXACT DESTINATIONS: vanilla NetworkPolicy only supports IP
+    #     CIDRs, NOT FQDNs. The block below is intentionally OPEN (0.0.0.0/0 :443) as
+    #     a PLACEHOLDER so the PoC works — it does NOT yet constrain egress to GitHub.
+    #     To make T2 effective, replace 0.0.0.0/0 with the pinned GitHub/Copilot CIDR
+    #     ranges (e.g. from https://api.github.com/meta), or adopt an FQDN-aware policy
+    #     engine (Cilium, which AKS can run) if available. Egress CIDRs = OPEN ITEM.
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0          # PLACEHOLDER — pin to GitHub/Copilot CIDRs
+      ports:
+        - protocol: TCP
+          port: 443
+    # (c) HTTP/80 — apt package mirrors use plain HTTP (sources.list http:// entries).
+    #     GitHub and Copilot endpoints use HTTPS (:443 above); this separate rule covers
+    #     plain-HTTP apt mirror traffic so in-VM package installs work. Kept as an
+    #     explicit port allowlist entry rather than a blanket allow-all.
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0          # apt mirrors — cannot be constrained to a small CIDR
+      ports:
+        - protocol: TCP
+          port: 80
+---
+# 4) ALLOW the Istio application-routing gateway data plane to reach the shim's :7777.
+#    This is the AKS replacement for the k3d `allow-traefik-to-shim-7777` policy.
+#
+# ┌─ VERIFIED: WHERE THE approuting-istio GATEWAY DATA PLANE RUNS ───────────────────┐
+# │ The application-routing Gateway API add-on (gatewayClassName `approuting-istio`) │
+# │ auto-provisions a PER-GATEWAY Deployment + Service IN THE SAME NAMESPACE as the  │
+# │ Gateway resource, named `<gateway-name>-approuting-istio`, with pods labelled    │
+# │ `istio.io/gateway-name: <gateway-name>` (also                                    │
+# │ `gateway.networking.k8s.io/gateway-name: <gateway-name>`). For gateway.yaml's    │
+# │ `copilot-aks-gateway` that means the data plane lives in `copilot-sandbox` and   │
+# │ the gateway pods carry `istio.io/gateway-name: copilot-aks-gateway`. This is     │
+# │ DIFFERENT from the Istio *service-mesh* add-on (gatewayClassName `istio`), whose │
+# │ ingress gateways live in the shared `aks-istio-ingress` namespace.               │
+# │                                                                                  │
+# │ from[0] below is the PRIMARY, verified rule (same-namespace gateway pods).       │
+# │ from[1] is a documented FALLBACK allowing the `aks-istio-ingress` namespace, in  │
+# │ case a cluster/add-on variant fronts the shim from there instead. Both are       │
+# │ scoped to TCP/7777 only.                                                         │
+# │                                                                                  │
+# │ OPERATOR: confirm the live source before relying on enforcement —               │
+# │   kubectl -n copilot-sandbox get pods -l istio.io/gateway-name=copilot-aks-gateway --show-labels
+# │   kubectl -n aks-istio-ingress get pods --show-labels                            │
+# └──────────────────────────────────────────────────────────────────────────────────┘
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-istio-ingress-to-shim-7777
+  namespace: copilot-sandbox
+  labels:
+    app.kubernetes.io/part-of: copilot-sandbox
+spec:
+  podSelector:
+    matchLabels:
+      app: copilot-shim
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        # PRIMARY (verified): the approuting-istio gateway data plane provisioned for
+        # `copilot-aks-gateway`, co-located in THIS namespace (copilot-sandbox). No
+        # namespaceSelector => same namespace as this policy.
+        - podSelector:
+            matchLabels:
+              istio.io/gateway-name: copilot-aks-gateway
+        # FALLBACK (documented): the managed Istio ingress namespace, in case a
+        # cluster/add-on variant fronts the shim from `aks-istio-ingress` instead.
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: aks-istio-ingress
+      ports:
+        - protocol: TCP
+          port: 7777
+---
+# 5) EGRESS allow-list for the shim (copilot-shim).
+#
+# No prior egress policy selected the shim, so egress was default-allow. This policy
+# makes the posture explicit, locks down where the shim may reach, and documents every
+# required destination clearly.
+#
+# The shim needs to reach:
+#   (a) kube-dns  — to resolve in-cluster FQDNs and api.github.com.
+#   (b) api.github.com:443 — token introspection (GitHub-identity auth posture).
+#       Also covers the kube-apiserver (TCP/443), which the shim calls for SandboxClaim
+#       operations. The rule allows 0.0.0.0/0:443 because vanilla NetworkPolicy only
+#       supports IP CIDRs, not FQDNs. ⚠ CAN BE TIGHTENED later to the GitHub meta CIDRs
+#       (https://api.github.com/meta) and the cluster's API-server IP once those are
+#       stable; for now TCP/443 egress to any covers both cleanly.
+#   (c) sandbox-router:8080 — the shim routes /message + /events via
+#       sandbox-router-svc.sandbox-router.svc.cluster.local:8080 (X-Sandbox-ID header).
+#   (d) copilot-sandbox pods:8080 — /bind goes shim-to-pod direct (never via router).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: shim-egress-allowlist
+  namespace: copilot-sandbox
+  labels:
+    app.kubernetes.io/part-of: copilot-sandbox
+spec:
+  podSelector:
+    matchLabels:
+      app: copilot-shim
+  policyTypes:
+    - Egress
+  egress:
+    # (a) DNS — CoreDNS pods in kube-system.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    # (b) HTTPS/443 — api.github.com token introspection + kube-apiserver (SandboxClaim).
+    #     Both use TCP/443; a single rule covers both.
+    #     ⚠ OPEN ITEM: tighten to GitHub meta CIDRs + cluster API-server IP when stable.
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0          # PLACEHOLDER — pin to GitHub meta CIDRs + API-server IP
+      ports:
+        - protocol: TCP
+          port: 443
+    # (c) Internal sandbox-router (sandbox-router namespace, app: sandbox-router) — :8080.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: sandbox-router
+          podSelector:
+            matchLabels:
+              app: sandbox-router
+      ports:
+        - protocol: TCP
+          port: 8080
+    # (d) Sandbox/warm pods in this namespace (/bind: shim-to-pod direct) — :8080.
+    - to:
+        - podSelector:
+            matchLabels:
+              app: copilot-sandbox
+      ports:
+        - protocol: TCP
+          port: 8080

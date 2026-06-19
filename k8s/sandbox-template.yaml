@@ -1,0 +1,222 @@
+# SandboxTemplate — the session-AGNOSTIC pod blueprint for the CopilotSession image.
+#
+# This is the template a SandboxWarmPool stamps into N pre-warmed, ready-to-claim
+# pods (see sandbox-warmpool.yaml). It is consumed by the agent-sandbox extensions
+# controller (group extensions.agents.x-k8s.io/v1alpha1, release v0.4.6).
+#
+# ┌─ HARD CONSTRAINT (do not "fix" by adding env) ───────────────────────────────┐
+# │ The SandboxClaim controller (sandboxclaim_controller.go L1148-1153) REJECTS  │
+# │ a claim that targets a warm pool AND sets spec.env:                          │
+# │   "custom environment variables are not supported when using a warm pool".   │
+# │ Therefore this template carries NO per-session env (no token, no repo, no    │
+# │ session id) — it MUST stay env-less to remain warm-pool compatible.          │
+# │ Per-session data is delivered AFTER the claim adopts a pod, via an HTTP      │
+# │ /bind call to the pod (late binding — Linus owns the /bind contract).        │
+# └─────────────────────────────────────────────────────────────────────────────┘
+#
+# Secret-handling skill compliance: this file is committed to git, so it carries
+# NO secrets and NO credential-bearing env. The GitHub token never appears here.
+apiVersion: extensions.agents.x-k8s.io/v1alpha1
+kind: SandboxTemplate
+metadata:
+  name: copilot-session
+  namespace: copilot-sandbox
+  labels:
+    app.kubernetes.io/part-of: copilot-sandbox
+spec:
+  # No SandboxClaim may inject/override env on this template. Reinforces the
+  # env-less, late-binding design: session data arrives over /bind, never as env.
+  envVarsInjectionPolicy: Disallowed
+
+  podTemplate:
+    metadata:
+      labels:
+        # Human/selector convenience label, propagated onto every warm pod.
+        # NOTE: the router does NOT address pods by this label. The agent-sandbox
+        # controller creates a per-sandbox headless Service named <sandbox-name>
+        # (selector agents.x-k8s.io/sandbox-name-hash=<fnv32(name)>); the router
+        # reaches a pod purely by DNS: <sandbox-id>.<ns>.svc.cluster.local:8080.
+        app: copilot-sandbox
+        app.kubernetes.io/part-of: copilot-sandbox
+    spec:
+      # A crashed session pod is a failed session, not something to silently
+      # restart. The controller observes the terminal state. Single-use invariant:
+      # `Never` + delete-at-end means a pod is never reused across sessions, so the
+      # in-memory GitHub token's blast radius stays bounded to exactly one session
+      # (bind-contract §5.2.6).
+      restartPolicy: Never
+      # SECURITY (bind-contract §5.2.4): keep the warm pod's ServiceAccount token
+      # OFF. The /bind design authenticates the binder with a claim-scoped one-time
+      # bind token (projected Secret below) — it deliberately needs NO pod SA token
+      # and NO K8s API access. Mounting an SA token here would let a compromised pod
+      # reach the API server (e.g. TokenReview) and WIDEN the blast radius, the exact
+      # opposite of the goal. The pod service never calls the K8s API.
+      automountServiceAccountToken: false
+      serviceAccountName: sandbox-pod-sa   # empty Role — defined in rbac.yaml
+      # SECURITY (PSS `restricted`): pod-level non-root identity. The CopilotSession
+      # image now ships a dedicated UID/GID 10001 user (see Dockerfile) and Kestrel
+      # binds the non-privileged :8080, so the pod runs without root. runAsNonRoot +
+      # seccompProfile here (plus the container-level allowPrivilegeEscalation:false
+      # and drop ALL capabilities below) make the warm pod `restricted`-compatible,
+      # so the namespace no longer needs to be relaxed to `baseline`.
+      # NOTE: the AKS kata variant (k8s/aks/sandbox-template-kata.yaml) runs relaxed
+      # (root in-VM, full caps) because the kata microVM is the isolation boundary there.
+      # This k3d base keeps full hardening: k3d has no kata boundary (shared kernel).
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: copilot-sandbox
+          # E2E image built by Basher (copilot-sandbox/CopilotSession/Dockerfile),
+          # imported into the k3d containerd as docker.io/library/copilot-session:e2e2
+          # so IfNotPresent resolves locally with no registry pull. STUB run mode is
+          # baked into the image (ENV COPILOT_FORCE_STUB=1) so warm pods stay env-less.
+          # Pin by digest before any non-PoC use so template + code version together.
+          image: copilot-session:e2e2
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              # MUST stay 8080 — the CopilotSession service binds :8080 and the
+              # controller's headless Service exposes the container's ports via the
+              # kubelet EndpointSlice. The router defaults to X-Sandbox-Port 8888,
+              # so the shim MUST send X-Sandbox-Port: 8080 when fronting via router.
+              containerPort: 8080
+          # NO env block here on purpose (warm-pool compatibility — see header).
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8080
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8080
+            initialDelaySeconds: 10
+            periodSeconds: 30
+            timeoutSeconds: 3
+            failureThreshold: 3
+          resources:
+            requests:
+              # Idle .NET ASP.NET Core + warmed Copilot SDK. Kept modest so the warm
+              # pool packs densely on the single K3s node (replicas x these requests
+              # is the standing reservation — see sandbox-warmpool.yaml sizing notes).
+              memory: "256Mi"
+              cpu: "250m"
+            limits:
+              # Headroom for an active turn (SDK buffers, streamed events, git ops).
+              # OOM here ends one session, not the node.
+              memory: "1Gi"
+              cpu: "1000m"
+          volumeMounts:
+            - name: workspace
+              mountPath: /workspace
+            # SECURITY (bind-delivery.md — resolves bind-contract §6 OPEN ITEM):
+            # the pod receives the SHA-256 HASH of the single-use /bind token (NOT
+            # the token itself) as a read-only DOWNWARD-API file at
+            # /var/run/secrets/bind/token-hash. The hash arrives via a per-claim pod
+            # ANNOTATION the shim sets on the SandboxClaim (see bind-delivery.md §3);
+            # the agent-sandbox controller propagates that annotation onto the
+            # already-running adopted warm pod, and the kubelet reflects it into this
+            # downward-API volume. Because only the *hash* travels through K8s, the
+            # secret never lands in env, a Secret, the CR spec, or any object an RBAC
+            # reader can scrape (honours bind-contract T7). On POST /bind the pod
+            # SHA-256s the presented bearer token and constant-time-compares it to
+            # this file, then consumes it (single-use). The GitHub token is NOT here —
+            # it arrives in the /bind request body and is held in-memory only.
+            # NOTE for Basher: the warm pod boots BEFORE any claim, so this file is
+            # EMPTY until adoption. Read it lazily AT /bind time (not once at startup),
+            # and answer 503 "not ready" while it is empty so the shim retries
+            # (bind-contract §1.4); allow for the kubelet downward-API refresh lag.
+            - name: bind-token
+              mountPath: /var/run/secrets/bind
+              readOnly: true
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10001
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault
+            # The CopilotSession image now runs as the non-root UID 10001 it ships
+            # (see copilot-sandbox/CopilotSession/Dockerfile). Combined with the
+            # pod-level securityContext above this satisfies the `restricted` Pod
+            # Security Standard, so the namespace can move back off `baseline`.
+      volumes:
+        # Ephemeral per-pod scratch. Workspace lifetime == pod. Swap for the PVC
+        # below (volumeClaimTemplates) if workspace must survive suspend/resume.
+        - name: workspace
+          emptyDir: {}
+        # Per-claim bind-token HASH, delivered via the DOWNWARD API (not a Secret).
+        # This is the resolution of bind-contract §6's OPEN ITEM. See
+        # docs/k8s/bind-delivery.md for the full design + proof.
+        #
+        # WHY DOWNWARD API AND NOT A PROJECTED SECRET:
+        # A SandboxTemplate is session-AGNOSTIC and is stamped into N identical warm
+        # pods BEFORE any SandboxClaim exists, so it cannot name a per-claim
+        # `bind-<id>` Secret here. Crucially, agent-sandbox v0.4.6 CANNOT late-attach
+        # a per-claim Secret/volume to an already-running adopted warm pod: the claim
+        # controller's completeAdoption + the core controller's updatePodMetadata
+        # mutate ONLY labels + annotations on the live pod, never volumes or env
+        # (env on a warm pool is hard-rejected; pod volume specs are immutable after
+        # creation). The ONE per-claim channel that DOES reach a running warm pod is
+        # `SandboxClaim.spec.additionalPodMetadata.annotations`
+        # (sandboxclaim_controller.go@v0.4.6 mergePodMetadata; sandbox_controller.go
+        # @v0.4.6 updatePodMetadata: "Propagate pod template annotations to the
+        # existing pod ... after warm pool adoption").
+        #
+        # So the shim mints a 256-bit single-use bind token T (held in shim memory),
+        # and sets ONLY base64(SHA-256(T)) on the claim annotation
+        #   bind.copilot-sandbox.githubcopilot.com/token-hash
+        # The controller propagates that annotation onto the adopted pod; the kubelet
+        # reflects it into the downward-API file below. The pod compares hashes on
+        # /bind. Because only the HASH transits K8s objects, no secret is exposed in
+        # any annotation/Secret/env/spec (bind-contract T7 honoured), and the pod
+        # needs NO ServiceAccount token (automountServiceAccountToken:false stays).
+        #
+        # An anonymous in-cluster caller that reaches :8080 still lacks T and cannot
+        # bind, even if the K3s CNI does not enforce the NetworkPolicy — the bind
+        # token remains the primary control (bind-contract §2.3).
+        #
+        # `claim` is the non-secret SandboxClaim name, exposed so the pod can verify
+        # the /bind body's `claim_name` matches the claim it was adopted by
+        # (bind-contract §2.3 step 5). Missing-annotation downward-API refs resolve to
+        # an EMPTY file (no startup failure) — which is exactly what we want for an
+        # unclaimed warm pod.
+        - name: bind-token
+          downwardAPI:
+            defaultMode: 0444   # a one-way hash, not a secret — readable is fine
+            items:
+              - path: token-hash
+                fieldRef:
+                  fieldPath: metadata.annotations['bind.copilot-sandbox.githubcopilot.com/token-hash']
+              - path: claim
+                fieldRef:
+                  fieldPath: metadata.annotations['bind.copilot-sandbox.githubcopilot.com/claim']
+
+  # ── OPTIONAL per-sandbox persistence (commented out by default) ───────────────
+  # Uncomment to give each warm pod a dedicated PVC (StatefulSet-style, named
+  # workspace-<sandbox-name>) on K3s's local-path storage class. Then drop the
+  # emptyDir `workspace` volume above and let the controller bind this PVC instead.
+  #
+  # Trade-off: a PVC per WARM pod means storage is reserved for idle, unclaimed
+  # pods too, and local-path PVCs are node-pinned (fine on single-node K3s). For
+  # the PoC the ephemeral emptyDir above is simpler; persistence is a phase-2 lever
+  # for suspend/resume. Decision recorded in
+  # .squad/decisions/inbox/livingston-agent-sandbox-manifests.md.
+  #
+  # volumeClaimTemplates:
+  #   - metadata:
+  #       name: workspace
+  #     spec:
+  #       accessModes: ["ReadWriteOnce"]
+  #       storageClassName: local-path   # K3s built-in single-node storage class
+  #       resources:
+  #         requests:
+  #           storage: 2Gi

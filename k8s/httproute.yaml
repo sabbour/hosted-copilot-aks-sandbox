@@ -1,0 +1,53 @@
+# HTTPRoute — sends X-Sandbox-ID traffic from the Gateway to the sandbox-router.
+#
+# The agent-sandbox router (a stateless FastAPI reverse proxy Basher deploys from
+# the upstream sandbox-router manifests) reads the `X-Sandbox-ID` header and proxies
+# the call to that sandbox's headless Service DNS
+# (<sandbox-id>.<ns>.svc.cluster.local:<port>). It is payload-agnostic: it does NOT
+# allocate sandboxes and knows nothing of the Copilot protocol — the shim still owns
+# allocation + protocol translation and stays in front.
+#
+# This route attaches to copilot-sandbox-gateway (gateway.yaml) and forwards
+# matching traffic to the router Service. The router itself enforces X-Sandbox-ID
+# presence (returns 400 if absent); the header match below makes the intent explicit
+# at the edge and keeps non-addressed traffic off the router.
+#
+# ┌─ CONFIRMED (2026-06-18): router Service name + port + namespace ────────────┐
+# │ Verified against the live `copilot-sandbox` cluster: the router Service is    │
+# │ `sandbox-router-svc` on port 8080 in namespace `sandbox-router` (NOT          │
+# │ `sandbox-router:80` in `copilot-sandbox`). backendRef reconciled below.       │
+# │ Because the Service lives in a DIFFERENT namespace than this HTTPRoute, a      │
+# │ ReferenceGrant in ns `sandbox-router` is required (see referencegrant.yaml).  │
+# │ Remember: our pods listen on 8080, but the router defaults to X-Sandbox-Port  │
+# │ 8888 — the shim MUST send `X-Sandbox-Port: 8080` (and `X-Sandbox-ID:          │
+# │ <sandbox-name>`) per request. That is a shim concern, noted here so the       │
+# │ addressing contract is in one place.                                          │
+# └─────────────────────────────────────────────────────────────────────────────┘
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: sandbox-router-route
+  namespace: copilot-sandbox
+  labels:
+    app.kubernetes.io/part-of: copilot-sandbox
+spec:
+  parentRefs:
+    - name: copilot-sandbox-gateway
+  rules:
+    - matches:
+        # Match any request carrying an X-Sandbox-ID header (RegularExpression ".+"
+        # == "header present and non-empty"). This is the router's addressing key.
+        - path:
+            type: PathPrefix
+            value: /
+          headers:
+            - name: X-Sandbox-ID
+              type: RegularExpression
+              value: ".+"
+      backendRefs:
+        # CONFIRMED live: Service `sandbox-router-svc:8080` in ns `sandbox-router`.
+        # Cross-namespace ref (HTTPRoute in copilot-sandbox -> Service in
+        # sandbox-router) is authorized by the ReferenceGrant in referencegrant.yaml.
+        - name: sandbox-router-svc
+          namespace: sandbox-router
+          port: 8080

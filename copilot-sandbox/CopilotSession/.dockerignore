@@ -1,0 +1,12 @@
+# Build artifacts — not needed with multi-stage Dockerfile (dotnet publish runs inside the SDK container)
+bin/
+obj/
+
+# Git internals
+.git/
+
+# VS / Rider editor artefacts
+*.user
+*.suo
+.vs/
+*.DotSettings.user

@@ -1,0 +1,18 @@
+{
+  "azure": {
+    "clientId": "<your-azure-ad-app-client-id>"
+  },
+  "github": {
+    "clientId": "<your-github-oauth-app-client-id>"
+  },
+  "openai": {
+    "endpoint": "https://<your-resource>.openai.azure.com/",
+    "apiKey": "<your-azure-openai-api-key>",
+    "model": "gpt-4o",
+    "apiVersion": "2024-08-01-preview",
+    "apiType": "azure"
+  },
+  "rpService": {
+    "url": "http://localhost:8080"
+  }
+}

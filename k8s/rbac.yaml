@@ -1,0 +1,97 @@
+# RBAC for the Copilot sandbox PoC.
+#
+# Two identities:
+#   sandbox-pod-sa — the identity the session pod runs as. It needs NO Kubernetes
+#                    API access; it only talks outbound to the Copilot backend and
+#                    serves HTTP to the shim. We grant it an empty Role so the
+#                    binding is explicit and auditable (and so automounting a token
+#                    that can do nothing is harmless).
+#   shim-sa        — the identity the shim uses to create/delete per-session pods
+#                    and their token Secrets in this namespace. Namespaced only;
+#                    no cluster-wide access.
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: sandbox-pod-sa
+  namespace: copilot-sandbox
+  labels:
+    app.kubernetes.io/part-of: copilot-sandbox
+# The pod service does not call the K8s API. Don't hand it a usable token.
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: sandbox-pod-role
+  namespace: copilot-sandbox
+  labels:
+    app.kubernetes.io/part-of: copilot-sandbox
+# Intentionally empty: the pod needs no in-cluster permissions for the PoC.
+rules: []
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: sandbox-pod-binding
+  namespace: copilot-sandbox
+  labels:
+    app.kubernetes.io/part-of: copilot-sandbox
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: sandbox-pod-role
+subjects:
+  - kind: ServiceAccount
+    name: sandbox-pod-sa
+    namespace: copilot-sandbox
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: shim-sa
+  namespace: copilot-sandbox
+  labels:
+    app.kubernetes.io/part-of: copilot-sandbox
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: shim-pod-manager
+  namespace: copilot-sandbox
+  labels:
+    app.kubernetes.io/part-of: copilot-sandbox
+# The shim is the lifecycle controller: it creates a Secret + Pod per session and
+# deletes them on session end/timeout. It also reads pod status to gate readiness.
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch", "create", "delete"]
+  - apiGroups: [""]
+    resources: ["pods/status"]
+    verbs: ["get"]
+  - apiGroups: [""]
+    resources: ["pods/log"]
+    verbs: ["get"]
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["get", "create", "delete"]
+  - apiGroups: [""]
+    resources: ["services"]
+    verbs: ["get", "create", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: shim-pod-manager-binding
+  namespace: copilot-sandbox
+  labels:
+    app.kubernetes.io/part-of: copilot-sandbox
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: shim-pod-manager
+subjects:
+  - kind: ServiceAccount
+    name: shim-sa
+    namespace: copilot-sandbox

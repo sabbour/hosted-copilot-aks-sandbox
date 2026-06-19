@@ -1,0 +1,71 @@
+# Gateway — PUBLIC HTTPS entry address for the AKS deployment option.
+#
+# This is the Gateway API *custom resource* fronting the copilot-shim's Mission
+# Control API on AKS. The AKS Application Routing add-on (Istio-based) is the Gateway
+# controller: its `approuting-istio` GatewayClass watches this object and provisions
+# the data plane for it.
+#
+# ┌─ HOW THE approuting-istio DATA PLANE IS PROVISIONED (verified, Microsoft Learn) ─┐
+# │ Unlike the Istio service-mesh add-on (gatewayClassName `istio`, shared ingress  │
+# │ in the `aks-istio-ingress` namespace), the application-routing Gateway API      │
+# │ add-on (gatewayClassName `approuting-istio`) auto-provisions a PER-GATEWAY      │
+# │ Deployment + Service + HPA + PDB named `<gateway-name>-approuting-istio` IN THE │
+# │ SAME NAMESPACE as this Gateway. So this Gateway yields a public external        │
+# │ LoadBalancer Service `copilot-aks-gateway-approuting-istio` in `copilot-sandbox`│
+# │ and gateway pods labelled `istio.io/gateway-name: copilot-aks-gateway` (also    │
+# │ `gateway.networking.k8s.io/gateway-name: copilot-aks-gateway`). The shim        │
+# │ NetworkPolicy (networkpolicy.yaml) allows ingress from exactly those pods.      │
+# │ Operator can confirm with:                                                      │
+# │   kubectl -n copilot-sandbox get deploy,svc -l istio.io/gateway-name=copilot-aks-gateway
+# └─────────────────────────────────────────────────────────────────────────────────┘
+#
+# TLS: the single `https` listener terminates TLS using the managed default-domain
+# certificate Secret `cert` produced by defaultdomaincertificate.yaml (same
+# namespace, so no ReferenceGrant). The listener hostname is the managed-domain host
+# `__HOST__`, which Basher's deploy script substitutes via envsubst (see the
+# placeholder contract in README.md).
+#
+# PUBLIC SURFACE IS DELIBERATELY MINIMAL: this Gateway exposes ONLY the shim's
+# `/agents` route (httproute-shim.yaml). The shim->router hop stays INTERNAL and is
+# NOT attached here (see README.md "Router design"). `allowedRoutes.from: Same`
+# keeps that contract enforced at the listener — only routes in THIS namespace
+# (copilot-sandbox) may attach, and the only one we apply is the shim route.
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: copilot-aks-gateway
+  namespace: copilot-sandbox
+  labels:
+    app.kubernetes.io/part-of: copilot-sandbox
+spec:
+  gatewayClassName: approuting-istio
+  listeners:
+    - name: https
+      port: 443
+      protocol: HTTPS
+      # Managed-domain host (e.g. copilot.<id>.<region>.aks.azure.com). Basher's
+      # deploy script substitutes __HOST__ via envsubst from the cert's status.domain.
+      hostname: ${HOST}
+      tls:
+        mode: Terminate
+        certificateRefs:
+          # Managed cert Secret produced by defaultdomaincertificate.yaml (same ns).
+          - kind: Secret
+            name: cert
+      allowedRoutes:
+        namespaces:
+          from: Same
+    - name: https-admin
+      port: 443
+      protocol: HTTPS
+      # Admin UI hostname — sandbox-manager.<id>.<region>.<domain>
+      # Covered by the same wildcard cert (*.<id>.<region>.<domain>).
+      hostname: ${ADMIN_HOST}
+      tls:
+        mode: Terminate
+        certificateRefs:
+          - kind: Secret
+            name: cert
+      allowedRoutes:
+        namespaces:
+          from: Same

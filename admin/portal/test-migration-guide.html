@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="UTF-8">
+    <title>Test Migration Guide</title>
+    <style>
+        body { font-family: system-ui; margin: 20px; }
+        .success { color: green; }
+        .error { color: red; }
+    </style>
+</head>
+<body>
+    <h1>Migration Guide Test</h1>
+    <div id="results"></div>
+    
+    <script>
+        const results = document.getElementById('results');
+        
+        // Test 1: Check if markdown file exists
+        fetch('docs/migration-guide.md')
+            .then(res => {
+                if (res.ok) {
+                    results.innerHTML += '<p class="success">✓ Migration guide markdown file exists</p>';
+                    return res.text();
+                } else {
+                    throw new Error('File not found');
+                }
+            })
+            .then(text => {
+                results.innerHTML += `<p class="success">✓ Loaded ${text.length} characters</p>`;
+                
+                // Check for key sections
+                const sections = [
+                    'Overview',
+                    'Prerequisites',
+                    'Pre-migration assessment',
+                    'Cluster configuration requirements',
+                    'Workload readiness',
+                    'Step-by-step migration procedure',
+                    'Troubleshooting',
+                    'FAQ'
+                ];
+                
+                sections.forEach(section => {
+                    if (text.includes('## ' + section)) {
+                        results.innerHTML += `<p class="success">✓ Found section: ${section}</p>`;
+                    } else {
+                        results.innerHTML += `<p class="error">✗ Missing section: ${section}</p>`;
+                    }
+                });
+                
+                // Check for constraint IDs
+                const constraints = [
+                    'cluster-azure-cni-overlay-cilium',
+                    'cluster-api-server-vnet-integration',
+                    'cluster-workload-identity-oidc',
+                    'pool-azure-linux-os',
+                    'containerResourceRequests',
+                    'ensureProbesConfigured'
+                ];
+                
+                constraints.forEach(id => {
+                    if (text.includes(id)) {
+                        results.innerHTML += `<p class="success">✓ Found constraint: ${id}</p>`;
+                    } else {
+                        results.innerHTML += `<p class="error">✗ Missing constraint: ${id}</p>`;
+                    }
+                });
+            })
+            .catch(err => {
+                results.innerHTML += `<p class="error">✗ Error: ${err.message}</p>`;
+            });
+    </script>
+</body>
+</html>

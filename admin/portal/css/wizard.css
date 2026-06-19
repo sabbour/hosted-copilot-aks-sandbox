@@ -1,0 +1,771 @@
+/* ========================================
+   Portal Prototype Framework — Wizard CSS
+   Azure Portal–faithful create blade styling
+   ======================================== */
+
+/* ---- Wizard Overlay (full-page create blade) ---- */
+.wizard-overlay {
+    display: none;
+    position: fixed;
+    top: 40px;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 300;
+    background: var(--color-surface);
+}
+
+#wizardContainer {
+    background: var(--color-surface);
+    width: 100%;
+    height: 100%;
+    border-radius: 0;
+    box-shadow: none;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+}
+
+/* ---- Header (breadcrumb + title + close) ---- */
+.wizard-header {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    padding: 12px 32px 0;
+    flex-shrink: 0;
+    background: var(--color-surface);
+}
+.wizard-header-left {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+.wizard-header-right {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+}
+
+/* ---- Basic / Advanced mode toggle ---- */
+.wizard-mode-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 6px;
+    cursor: pointer;
+    user-select: none;
+}
+.wizard-mode-label {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--color-text-secondary);
+    transition: color 0.15s;
+}
+.wizard-mode-label-active {
+    color: var(--color-text);
+}
+.wizard-toggle-track {
+    position: relative;
+    width: 36px;
+    height: 20px;
+    background: #c8c6c4;
+    border-radius: 10px;
+    transition: background 0.2s;
+    border: 1px solid #a19f9d;
+}
+.wizard-toggle-track.wizard-toggle-on {
+    background: #0078D4;
+    border-color: #0078D4;
+}
+.wizard-toggle-thumb {
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 16px;
+    height: 16px;
+    background: #fff;
+    border-radius: 50%;
+    box-shadow: 0 1px 2px rgba(0,0,0,0.2);
+    transition: left 0.2s;
+}
+.wizard-toggle-on .wizard-toggle-thumb {
+    left: 18px;
+}
+.wizard-breadcrumb {
+    font-size: 12px;
+    color: var(--color-link);
+    cursor: pointer;
+    margin-bottom: 2px;
+}
+.wizard-breadcrumb:hover {
+    text-decoration: underline;
+    color: var(--color-link-hover);
+}
+.wizard-title {
+    font-size: 24px;
+    font-weight: 600;
+    color: var(--color-text);
+    line-height: 32px;
+    margin-bottom: 4px;
+}
+.wizard-close {
+    background: none;
+    border: none;
+    font-size: 18px;
+    cursor: pointer;
+    color: var(--color-text-secondary);
+    padding: 4px 8px;
+    border-radius: var(--radius);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 32px;
+    height: 32px;
+    margin-top: 4px;
+}
+.wizard-close:hover { background: var(--color-surface-secondary); color: var(--color-text); }
+
+/* ---- Step Indicator (Azure Portal tab style — text only, no numbers) ---- */
+.wizard-steps {
+    display: flex;
+    align-items: center;
+    justify-content: flex-start;
+    padding: 0 32px;
+    gap: 0;
+    flex-shrink: 0;
+    background: var(--color-surface);
+    border-bottom: 1px solid var(--color-border);
+}
+.wizard-step-tab {
+    font-size: 13px;
+    color: var(--color-text-secondary);
+    padding: 10px 16px 10px 16px;
+    border-bottom: 2px solid transparent;
+    margin-bottom: -1px;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: color var(--transition);
+    font-family: var(--font);
+}
+.wizard-step-tab:first-child {
+    padding-left: 0;
+}
+.wizard-step-tab.step-active {
+    color: var(--color-text);
+    font-weight: 600;
+    border-bottom-color: var(--color-primary);
+}
+.wizard-step-tab.step-done {
+    color: var(--color-text);
+}
+.wizard-step-tab:hover {
+    color: var(--color-text);
+}
+
+/* ---- Body ---- */
+.wizard-body {
+    flex: 1;
+    overflow-y: auto;
+    padding: 24px 32px;
+    background: var(--color-surface);
+}
+
+/* ---- Body with Sidebar (cost panel on right) ---- */
+.wizard-body-with-sidebar {
+    flex: 1;
+    display: flex;
+    overflow: hidden;
+    background: var(--color-surface);
+}
+.wizard-body-main {
+    flex: 1;
+    overflow-y: auto;
+    padding: 24px 32px;
+}
+
+/* ---- Cost Sidebar ---- */
+.wizard-cost-sidebar {
+    width: 280px;
+    flex-shrink: 0;
+    padding: 20px 16px;
+    border-left: 1px solid var(--color-border);
+    overflow-y: auto;
+    background: var(--color-surface);
+}
+.cost-sidebar-card {
+    background: var(--color-card);
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-card);
+    padding: 16px;
+}
+.cost-sidebar-title {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--color-text-secondary);
+    text-transform: uppercase;
+    letter-spacing: 0.3px;
+    margin-bottom: 8px;
+}
+.cost-sidebar-amount {
+    font-size: 22px;
+    font-weight: 600;
+    color: var(--color-text);
+    line-height: 28px;
+}
+.cost-sidebar-hourly {
+    font-size: 13px;
+    color: var(--color-text-secondary);
+    margin-bottom: 12px;
+}
+.cost-sidebar-divider {
+    height: 1px;
+    background: var(--color-border);
+    margin: 10px 0;
+}
+.cost-sidebar-detail {
+    display: flex;
+    justify-content: space-between;
+    font-size: 12px;
+    color: var(--color-text-secondary);
+    margin-bottom: 4px;
+}
+.cost-sidebar-note {
+    font-size: 11px;
+    color: var(--color-text-disabled);
+    margin-top: 10px;
+    line-height: 16px;
+}
+.cost-sidebar-impact {
+    font-size: 12px;
+    color: var(--color-text);
+    line-height: 18px;
+}
+
+/* ---- Placement Cards ---- */
+.placement-cards {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 10px;
+}
+.placement-card {
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius);
+    padding: 14px 16px;
+    cursor: pointer;
+    transition: border-color var(--transition), background var(--transition);
+}
+.placement-card:hover { border-color: #a19f9d; background: #faf9f8; }
+.placement-selected {
+    border-color: var(--color-primary) !important;
+    background: var(--color-primary-light) !important;
+}
+.placement-icon { font-size: 22px; flex-shrink: 0; margin-top: 2px; }
+.placement-content { flex: 1; }
+.placement-label { font-size: 13px; font-weight: 600; color: var(--color-text); }
+.placement-tag {
+    display: inline-block;
+    font-size: 10px;
+    font-weight: 600;
+    color: var(--color-primary);
+    background: var(--color-primary-light);
+    padding: 1px 6px;
+    border-radius: 2px;
+    margin-top: 2px;
+    margin-bottom: 4px;
+}
+.placement-desc { font-size: 11px; color: var(--color-text-secondary); line-height: 16px; }
+
+/* ---- Footer (Azure Portal create blade footer) ---- */
+.wizard-footer {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 12px 32px;
+    border-top: 1px solid var(--color-border);
+    flex-shrink: 0;
+    background: var(--color-surface);
+}
+.wizard-footer-right {
+    display: flex;
+    gap: 8px;
+}
+.wizard-footer .btn-review-create {
+    background: var(--color-primary);
+    color: #fff;
+    border: 1px solid var(--color-primary);
+    padding: 6px 20px;
+    font-size: 13px;
+    font-family: var(--font);
+    border-radius: var(--radius);
+    cursor: pointer;
+    font-weight: 400;
+    line-height: 20px;
+}
+.wizard-footer .btn-review-create:hover {
+    background: var(--color-primary-hover);
+    border-color: var(--color-primary-hover);
+}
+.wizard-footer .btn-next {
+    background: var(--color-surface);
+    color: var(--color-text);
+    border: 1px solid var(--color-border);
+    padding: 6px 20px;
+    font-size: 13px;
+    font-family: var(--font);
+    border-radius: var(--radius);
+    cursor: pointer;
+    font-weight: 400;
+    line-height: 20px;
+}
+.wizard-footer .btn-next:hover {
+    background: var(--color-surface-secondary);
+    border-color: var(--control-border-hover);
+}
+.wizard-footer .btn-link {
+    background: none;
+    border: none;
+    color: var(--color-link);
+    font-size: 13px;
+    font-family: var(--font);
+    cursor: pointer;
+    padding: 6px 8px;
+    line-height: 20px;
+}
+.wizard-footer .btn-link:hover {
+    color: var(--color-link-hover);
+    text-decoration: underline;
+}
+
+/* ---- Wizard Sections ---- */
+.wizard-section {
+    margin-bottom: 24px;
+}
+.wizard-section-title {
+    font-size: 13px;
+    font-weight: 700;
+    margin-bottom: 12px;
+    color: var(--color-text);
+    text-transform: uppercase;
+    letter-spacing: 0.3px;
+}
+.wizard-section-desc {
+    font-size: 13px;
+    color: var(--color-text-secondary);
+    margin-bottom: 16px;
+    line-height: 20px;
+}
+
+/* ---- Horizontal Form Layout (label left, control right) ---- */
+.wiz-form-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+    margin-bottom: 12px;
+    min-height: 32px;
+}
+.wiz-form-label {
+    min-width: 180px;
+    max-width: 180px;
+    font-size: 13px;
+    color: var(--color-text);
+    line-height: 32px;
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+}
+.wiz-form-label .required-star {
+    color: #D13438;
+    font-weight: 700;
+}
+.wiz-form-label .info-icon {
+    color: var(--color-text-secondary);
+    font-size: 12px;
+    cursor: help;
+}
+.wiz-form-control {
+    flex: 1;
+    max-width: 400px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+.wiz-form-control .form-select,
+.wiz-form-control .form-input {
+    width: 100%;
+}
+.wiz-form-link {
+    font-size: 13px;
+    color: var(--color-link);
+    cursor: pointer;
+    background: none;
+    border: none;
+    padding: 0;
+    font-family: var(--font);
+    text-align: left;
+}
+.wiz-form-link:hover {
+    color: var(--color-link-hover);
+    text-decoration: underline;
+}
+.wiz-form-hint {
+    font-size: 12px;
+    color: var(--color-text-secondary);
+    line-height: 16px;
+}
+
+/* ---- Searchable Dropdown Component ---- */
+.sd-trigger {
+    display: flex;
+    align-items: center;
+    width: 100%;
+    height: var(--control-height);
+    padding: 0 8px;
+    border: 1px solid var(--control-border);
+    border-radius: var(--radius);
+    font-size: 13px;
+    font-family: var(--font);
+    background: var(--control-bg);
+    color: var(--color-text);
+    cursor: pointer;
+    outline: none;
+    transition: border-color 0.15s;
+    text-align: left;
+}
+.sd-trigger:hover:not(:disabled) {
+    border-color: var(--control-border-hover);
+}
+.sd-trigger:focus:not(:disabled) {
+    border-color: var(--control-border-focus);
+}
+.sd-trigger:disabled,
+.sd-trigger.sd-trigger-disabled {
+    background: var(--control-bg-disabled);
+    border-color: var(--control-border-disabled);
+    color: var(--color-text-secondary);
+    cursor: default;
+    opacity: 0.7;
+}
+.sd-trigger-content {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    min-width: 0;
+}
+.sd-trigger-chevron {
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    margin-left: 4px;
+    opacity: 0.5;
+}
+.sd-panel {
+    background: var(--color-surface, #fff);
+    border: 1px solid var(--color-border, #e1dfdd);
+    border-radius: var(--radius, 2px);
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.14);
+    max-height: 300px;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+}
+.sd-search-wrap {
+    padding: 8px;
+    border-bottom: 1px solid var(--color-border, #e1dfdd);
+    flex-shrink: 0;
+}
+.sd-search {
+    width: 100%;
+    height: 28px;
+    padding: 0 28px 0 8px;
+    border: 1px solid var(--control-border, #8a8886);
+    border-radius: var(--radius, 2px);
+    font-size: 12px;
+    font-family: var(--font, 'Segoe UI', sans-serif);
+    outline: none;
+    background: var(--control-bg, #fff);
+    color: var(--color-text, #292827);
+    box-sizing: border-box;
+}
+.sd-search:focus {
+    border-color: var(--control-border-focus, #0078d4);
+}
+.sd-list {
+    overflow-y: auto;
+    max-height: 240px;
+    flex: 1;
+}
+.sd-item {
+    padding: 6px 12px;
+    font-size: 13px;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    color: var(--color-text, #292827);
+    transition: background 0.1s;
+}
+.sd-item:hover {
+    background: var(--color-surface-secondary, #f3f2f1);
+}
+.sd-item-selected {
+    background: rgba(0, 120, 212, 0.08);
+    font-weight: 600;
+}
+.sd-item-selected:hover {
+    background: rgba(0, 120, 212, 0.12);
+}
+.sd-empty {
+    padding: 16px 12px;
+    font-size: 13px;
+    color: var(--color-text-secondary, #646464);
+    text-align: center;
+}
+.sd-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 6px;
+    border-radius: 3px;
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 16px;
+    flex-shrink: 0;
+}
+.sd-badge-public {
+    background: #DFF6DD;
+    color: #107C10;
+}
+.sd-badge-private {
+    background: #FFF4CE;
+    color: #6B5900;
+}
+.sd-badge-default {
+    background: #E8F1FB;
+    color: #0078D4;
+}
+
+/* ---- Tree Connectors (subscription → resource group hierarchy) ---- */
+.wiz-tree-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+    margin-bottom: 12px;
+    min-height: 32px;
+}
+.wiz-tree-indent {
+    display: flex;
+    align-items: flex-start;
+    min-width: 180px;
+    max-width: 180px;
+    flex-shrink: 0;
+}
+.wiz-tree-line {
+    width: 20px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    position: relative;
+    flex-shrink: 0;
+}
+.wiz-tree-line::before {
+    content: '';
+    position: absolute;
+    left: 50%;
+    top: 0;
+    width: 1px;
+    height: 16px;
+    background: var(--color-text-secondary);
+}
+.wiz-tree-line::after {
+    content: '';
+    position: absolute;
+    left: 50%;
+    top: 16px;
+    width: 10px;
+    height: 1px;
+    background: var(--color-text-secondary);
+}
+.wiz-tree-label {
+    font-size: 13px;
+    color: var(--color-text);
+    line-height: 32px;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+}
+
+/* ---- Model Source Tabs ---- */
+.model-source-tabs {
+    display: flex;
+    border-bottom: 1px solid var(--color-border);
+    margin-bottom: 12px;
+}
+.model-source-tabs .tab-btn {
+    padding: 6px 14px;
+    font-size: 13px;
+    border: none;
+    background: none;
+    cursor: pointer;
+    border-bottom: 2px solid transparent;
+    margin-bottom: -1px;
+    font-family: var(--font);
+    color: var(--color-text-secondary);
+}
+.model-source-tabs .tab-btn:hover { color: var(--color-text); }
+.model-source-tabs .tab-btn.tab-active {
+    color: var(--color-primary);
+    border-bottom-color: var(--color-primary);
+    font-weight: 600;
+}
+
+/* ---- Advanced Section ---- */
+.advanced-section {
+    padding: 12px 0 0;
+    border-top: 1px solid var(--color-divider);
+    margin-top: 8px;
+}
+
+/* ---- Project Config Cards ---- */
+.project-config-card {
+    border: 1px solid var(--color-divider);
+    border-radius: 4px;
+    background: var(--color-card);
+    margin-bottom: 12px;
+    overflow: hidden;
+}
+.project-config-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 10px 16px;
+    background: #faf9f8;
+    border-bottom: 1px solid var(--color-divider);
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--color-text);
+}
+.project-config-body {
+    padding: 16px;
+}
+
+/* ---- Selected Model Row (with intent) ---- */
+.selected-model-row {
+    display: flex;
+    flex-direction: column;
+    background: var(--color-card);
+    border: 1px solid var(--color-border);
+    border-radius: 4px;
+    margin-bottom: 10px;
+    overflow: hidden;
+}
+.selected-model-header {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 10px 14px;
+    border-bottom: 1px solid var(--color-border);
+}
+.selected-model-info {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex: 1;
+    min-width: 0;
+}
+/* Intent section below the model header */
+.selected-model-intent-section {
+    padding: 10px 14px 14px;
+    background: var(--color-surface);
+}
+.intent-section-label {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--color-text-secondary);
+    margin-bottom: 8px;
+    text-transform: uppercase;
+    letter-spacing: 0.4px;
+}
+.intent-card-grid {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 8px;
+}
+.intent-card {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 10px 12px;
+    background: var(--color-card);
+    border: 1px solid var(--color-border);
+    border-radius: 4px;
+    cursor: pointer;
+    transition: all 0.15s;
+    text-align: left;
+}
+.intent-card:hover {
+    border-color: var(--color-accent);
+    background: var(--color-accent-light);
+}
+.intent-card-active {
+    border-color: var(--color-accent);
+    background: var(--color-accent-light);
+    box-shadow: 0 0 0 1px var(--color-accent);
+}
+.intent-card-icon {
+    flex-shrink: 0;
+    margin-top: 2px;
+}
+.intent-card-icon img {
+    width: 20px;
+    height: 20px;
+    opacity: 0.7;
+}
+.intent-card-active .intent-card-icon img,
+.intent-card:hover .intent-card-icon img {
+    opacity: 1;
+    filter: brightness(0) saturate(100%) invert(27%) sepia(91%) saturate(1788%) hue-rotate(196deg) brightness(96%) contrast(93%);
+}
+.intent-card-body {
+    flex: 1;
+    min-width: 0;
+}
+.intent-card-label {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--color-text);
+    margin-bottom: 2px;
+}
+.intent-card-active .intent-card-label {
+    color: var(--color-accent);
+}
+.intent-card-desc {
+    font-size: 11px;
+    color: var(--color-text-secondary);
+    line-height: 1.4;
+}
+
+/* ---- Selected Model Pills ---- */
+.selected-models-pills {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+.selected-model-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 10px 4px 4px;
+    background: var(--color-accent-light);
+    border: 1px solid var(--color-accent);
+    border-radius: 16px;
+    font-size: 12px;
+    color: var(--color-text);
+    white-space: nowrap;
+}

@@ -1,0 +1,242 @@
+# k8s/aks/networkpolicy-egress-pinned.yaml
+#
+# Tightened egress variant — NOT the bring-up default.
+# Apply AFTER the cluster is up and initial validation passes.
+# See README.md "Tightening egress (post-bring-up)" for the full workflow.
+# Roll back at any time with:
+#   kubectl apply -f k8s/aks/networkpolicy.yaml
+#
+# These policies REPLACE sandbox-egress-allowlist (policy 3) and shim-egress-allowlist
+# (policy 5) from networkpolicy.yaml by name when applied with kubectl apply.
+# The ingress policies (1, 2, 4) are NOT included here — they remain in effect
+# from the bring-up networkpolicy.yaml apply and are not changed by this file.
+#
+# ── GitHub CIDR snapshot ───────────────────────────────────────────────────────────────
+# Snapshot date : 2026-06-18
+# Source        : GET https://api.github.com/meta
+# Arrays pinned :
+#   shim (policy 5) → api
+#     (api.github.com token introspection; api.github.com shares base ranges with git/web)
+#   sandbox pods (policy 3) → api + git + web (union)
+#     (api.github.com + github.com web + github.com git remote)
+#     Note: the web IPv4 set is a strict subset of (git ∪ base), so no new entries come
+#     from web alone — all web addresses are already covered by git or the base /22–/20 blocks.
+# IPv6 : 2a0a:a440::/29  and  2606:50c0::/32  are shared across api, git, and web.
+#     They appear in commented optional blocks below each TCP/443 rule. Enable them only
+#     if your CNI enforces IPv6 NetworkPolicy (AKS Azure NPM does not; Cilium does).
+# ROTATION NOTICE : GitHub rotates these CIDRs periodically. Re-fetch from
+#     https://api.github.com/meta and regenerate this file if more than ~4 weeks have
+#     elapsed since the snapshot date above before you apply it.
+#
+# ── __APISERVER_CIDR__ fill instructions ──────────────────────────────────────────────
+# The shim needs to reach the kube-apiserver on TCP/443 for SandboxClaim operations.
+# The API-server IP is only known after cluster provision. Fill the placeholder with
+# envsubst before applying this file:
+#
+#   # Option A — read from the in-cluster endpoints object (preferred):
+#   API_IP=$(kubectl get endpoints kubernetes \
+#             -o jsonpath='{.subsets[0].addresses[0].ip}')
+#
+#   # Option B — resolve from the cluster FQDN (if the endpoints object returns empty,
+#   #   e.g. the API server is fronted by an Azure internal load-balancer):
+#   API_IP=$(dig +short <cluster-fqdn> | head -1)
+#
+#   # Option C — read the server URL from kubeconfig:
+#   API_IP=$(kubectl config view --minify \
+#             -o jsonpath='{.clusters[0].cluster.server}' \
+#             | sed 's|https\?://||;s|:.*||')
+#
+#   export APISERVER_CIDR="${API_IP}/32"
+#   envsubst < k8s/aks/networkpolicy-egress-pinned.yaml | kubectl apply -f -
+#
+# If the API server has a CIDR range rather than a single IP (uncommon on AKS), set
+# APISERVER_CIDR to that CIDR directly instead of appending /32.
+#
+# kubectl apply --dry-run=client with the placeholder present will report a validation
+# error on __APISERVER_CIDR__ (not a valid CIDR) — this is expected. The dry-run is
+# still useful for structural/schema validation of all surrounding fields.
+---
+# Policy 3 (tightened) — EGRESS allow-list for sandbox/warm pods.
+# Replaces the open 0.0.0.0/0 :443 rule in networkpolicy.yaml policy 3.
+# Permits: (a) DNS to kube-dns, (b) TCP/443 to pinned GitHub IPv4 CIDRs (api+git+web).
+# Sandbox pods have no kube-apiserver requirement — that is a shim concern (policy 5).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: sandbox-egress-allowlist      # same name as policy 3 — kubectl apply replaces it
+  namespace: copilot-sandbox
+  labels:
+    app.kubernetes.io/part-of: copilot-sandbox
+spec:
+  podSelector:
+    matchLabels:
+      app: copilot-sandbox
+  policyTypes:
+    - Egress
+  egress:
+    # (a) DNS — CoreDNS pods in kube-system; UDP+TCP/53.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    # (b) GitHub HTTPS — TCP/443 to pinned IPv4 CIDRs from https://api.github.com/meta
+    #     arrays: api + git + web (union). Snapshot: 2026-06-18.
+    - to:
+        # ── Base ranges (present in api, git, and web) ─────────────────────────────
+        - ipBlock: { cidr: 192.30.252.0/22 }
+        - ipBlock: { cidr: 185.199.108.0/22 }
+        - ipBlock: { cidr: 140.82.112.0/20 }
+        - ipBlock: { cidr: 143.55.64.0/20 }
+        # ── api array (api.github.com) ─────────────────────────────────────────────
+        - ipBlock: { cidr: 20.201.28.148/32 }
+        - ipBlock: { cidr: 20.205.243.168/32 }
+        - ipBlock: { cidr: 20.87.245.6/32 }
+        - ipBlock: { cidr: 4.237.22.34/32 }
+        - ipBlock: { cidr: 4.228.31.149/32 }
+        - ipBlock: { cidr: 20.207.73.85/32 }
+        - ipBlock: { cidr: 20.27.177.116/32 }
+        - ipBlock: { cidr: 20.200.245.245/32 }
+        - ipBlock: { cidr: 20.175.192.149/32 }
+        - ipBlock: { cidr: 20.233.83.146/32 }
+        - ipBlock: { cidr: 20.29.134.17/32 }
+        - ipBlock: { cidr: 20.199.39.228/32 }
+        - ipBlock: { cidr: 20.217.135.0/32 }
+        - ipBlock: { cidr: 4.225.11.201/32 }
+        - ipBlock: { cidr: 4.208.26.200/32 }
+        - ipBlock: { cidr: 20.26.156.210/32 }
+        # ── git array (github.com git remote; also covers all web IPv4 — web ⊆ git ∪ base) ─
+        - ipBlock: { cidr: 20.201.28.151/32 }
+        - ipBlock: { cidr: 20.205.243.166/32 }
+        - ipBlock: { cidr: 20.87.245.0/32 }
+        - ipBlock: { cidr: 4.237.22.38/32 }
+        - ipBlock: { cidr: 4.228.31.150/32 }
+        - ipBlock: { cidr: 20.207.73.82/32 }
+        - ipBlock: { cidr: 20.27.177.113/32 }
+        - ipBlock: { cidr: 20.200.245.247/32 }
+        - ipBlock: { cidr: 20.175.192.147/32 }
+        - ipBlock: { cidr: 20.233.83.145/32 }
+        - ipBlock: { cidr: 20.29.134.23/32 }
+        - ipBlock: { cidr: 20.199.39.232/32 }
+        - ipBlock: { cidr: 20.217.135.5/32 }
+        - ipBlock: { cidr: 4.225.11.194/32 }
+        - ipBlock: { cidr: 4.208.26.197/32 }
+        - ipBlock: { cidr: 20.26.156.215/32 }
+        - ipBlock: { cidr: 20.201.28.152/32 }
+        - ipBlock: { cidr: 20.205.243.160/32 }
+        - ipBlock: { cidr: 20.87.245.4/32 }
+        - ipBlock: { cidr: 4.237.22.40/32 }
+        - ipBlock: { cidr: 4.228.31.145/32 }
+        - ipBlock: { cidr: 20.207.73.83/32 }
+        - ipBlock: { cidr: 20.27.177.118/32 }
+        - ipBlock: { cidr: 20.200.245.248/32 }
+        - ipBlock: { cidr: 20.175.192.146/32 }
+        - ipBlock: { cidr: 20.233.83.149/32 }
+        - ipBlock: { cidr: 20.29.134.19/32 }
+        - ipBlock: { cidr: 20.199.39.227/32 }
+        - ipBlock: { cidr: 20.217.135.4/32 }
+        - ipBlock: { cidr: 4.225.11.200/32 }
+        - ipBlock: { cidr: 4.208.26.198/32 }
+        - ipBlock: { cidr: 20.26.156.214/32 }
+        # ── IPv6 optional — uncomment if CNI enforces IPv6 NetworkPolicy ─────────
+        # - ipBlock: { cidr: "2a0a:a440::/29" }   # api+git+web shared
+        # - ipBlock: { cidr: "2606:50c0::/32" }   # api+git+web shared
+      ports:
+        - protocol: TCP
+          port: 443
+---
+# Policy 5 (tightened) — EGRESS allow-list for the shim (copilot-shim).
+# Replaces the open 0.0.0.0/0 :443 rule in networkpolicy.yaml policy 5.
+# Permits: (a) DNS to kube-dns, (b) TCP/443 to pinned GitHub api IPv4 CIDRs +
+#          __APISERVER_CIDR__ (kube-apiserver for SandboxClaim — fill with envsubst),
+#          (c) sandbox-router :8080 (internal; unchanged), (d) sandbox pods :8080 (unchanged).
+# __APISERVER_CIDR__ MUST be substituted before applying. See header comments for options.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: shim-egress-allowlist         # same name as policy 5 — kubectl apply replaces it
+  namespace: copilot-sandbox
+  labels:
+    app.kubernetes.io/part-of: copilot-sandbox
+spec:
+  podSelector:
+    matchLabels:
+      app: copilot-shim
+  policyTypes:
+    - Egress
+  egress:
+    # (a) DNS — CoreDNS pods in kube-system; UDP+TCP/53.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    # (b) HTTPS/443 — api.github.com token introspection (GitHub api CIDRs, snapshot
+    #     2026-06-18) + kube-apiserver SandboxClaim (__APISERVER_CIDR__).
+    #     Fill __APISERVER_CIDR__ with envsubst before applying. See header comments.
+    - to:
+        # ── Base ranges (present in api, git, and web) ─────────────────────────────
+        - ipBlock: { cidr: 192.30.252.0/22 }
+        - ipBlock: { cidr: 185.199.108.0/22 }
+        - ipBlock: { cidr: 140.82.112.0/20 }
+        - ipBlock: { cidr: 143.55.64.0/20 }
+        # ── api array (api.github.com token introspection) ─────────────────────────
+        - ipBlock: { cidr: 20.201.28.148/32 }
+        - ipBlock: { cidr: 20.205.243.168/32 }
+        - ipBlock: { cidr: 20.87.245.6/32 }
+        - ipBlock: { cidr: 4.237.22.34/32 }
+        - ipBlock: { cidr: 4.228.31.149/32 }
+        - ipBlock: { cidr: 20.207.73.85/32 }
+        - ipBlock: { cidr: 20.27.177.116/32 }
+        - ipBlock: { cidr: 20.200.245.245/32 }
+        - ipBlock: { cidr: 20.175.192.149/32 }
+        - ipBlock: { cidr: 20.233.83.146/32 }
+        - ipBlock: { cidr: 20.29.134.17/32 }
+        - ipBlock: { cidr: 20.199.39.228/32 }
+        - ipBlock: { cidr: 20.217.135.0/32 }
+        - ipBlock: { cidr: 4.225.11.201/32 }
+        - ipBlock: { cidr: 4.208.26.200/32 }
+        - ipBlock: { cidr: 20.26.156.210/32 }
+        # ── kube-apiserver (SandboxClaim) — fill __APISERVER_CIDR__ before applying ─
+        - ipBlock: { cidr: __APISERVER_CIDR__ }
+        # ── IPv6 optional — uncomment if CNI enforces IPv6 NetworkPolicy ─────────
+        # - ipBlock: { cidr: "2a0a:a440::/29" }   # api shared
+        # - ipBlock: { cidr: "2606:50c0::/32" }   # api shared
+      ports:
+        - protocol: TCP
+          port: 443
+    # (c) Internal sandbox-router (sandbox-router namespace, app: sandbox-router) — :8080.
+    #     Unchanged from networkpolicy.yaml policy 5.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: sandbox-router
+          podSelector:
+            matchLabels:
+              app: sandbox-router
+      ports:
+        - protocol: TCP
+          port: 8080
+    # (d) Sandbox/warm pods in this namespace (/bind: shim-to-pod direct) — :8080.
+    #     Unchanged from networkpolicy.yaml policy 5.
+    - to:
+        - podSelector:
+            matchLabels:
+              app: copilot-sandbox
+      ports:
+        - protocol: TCP
+          port: 8080

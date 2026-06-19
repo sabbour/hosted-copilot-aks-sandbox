@@ -1,0 +1,25 @@
+# ClusterIP Service for the copilot-shim.
+#
+# Accessible from within the cluster (e.g., from sandbox pods) and via
+# port-forward for local development:
+#
+#   kubectl -n copilot-sandbox port-forward svc/copilot-shim 7777:7777
+#
+# Then reach the shim at http://localhost:7777 from your dev machine.
+apiVersion: v1
+kind: Service
+metadata:
+  name: copilot-shim
+  namespace: copilot-sandbox
+  labels:
+    app: copilot-shim
+    app.kubernetes.io/part-of: copilot-sandbox
+spec:
+  type: ClusterIP
+  selector:
+    app: copilot-shim
+  ports:
+    - name: http
+      port: 7777
+      targetPort: 7777
+      protocol: TCP

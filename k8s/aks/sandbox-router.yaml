@@ -1,0 +1,115 @@
+# Sandbox Router workload — AKS variant of scripts/sandbox-router/sandbox_router.deploy.yaml.
+#
+# Key differences from the K3s/k3d deploy:
+#   1. image: pulled from ACR — ${ACR_LOGIN_SERVER}/sandbox-router:${ROUTER_IMAGE_TAG}
+#      ROUTER_IMAGE_TAG is pinned independently of IMAGE_TAG (shim/session).
+#      The router image is vendored/stable and built rarely; 20-deploy.sh defaults it to aks1.
+#      (k3d uses `sandbox-router:v0.4.6` with imagePullPolicy: Never)
+#   2. imagePullPolicy: IfNotPresent (NOT Never — no `k3d image import` on AKS; ACR is
+#      attached via managed identity so no imagePullSecret is needed)
+#   3. Namespace `sandbox-router` is created here (k3d creates it in the k3s-setup)
+#   4. PSS: namespace left at BASELINE (not restricted) — the router runs as uid 1000
+#      without the full capability-drop + seccompProfile that `restricted` requires.
+#      The router is not in the copilot-sandbox namespace; baseline is acceptable.
+#
+# The shim references this service by FQDN:
+#   http://sandbox-router-svc.sandbox-router.svc.cluster.local:8080
+# via GATEWAY_BASE_URL in shim.yaml. Keep the Service name and port EXACTLY as below.
+#
+# SECURITY: the router is ClusterIP-only (never exposed through the public Gateway).
+# Traffic path: shim -> sandbox-router-svc :8080 -> pod :8080
+# The router proxies by X-Sandbox-ID header to the per-sandbox headless Service DNS.
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: sandbox-router
+  labels:
+    app.kubernetes.io/part-of: copilot-sandbox
+    # PSS: baseline (not restricted) — the router runs uid 1000, see securityContext below.
+    # copilot-sandbox namespace uses restricted; sandbox-router uses baseline deliberately.
+    pod-security.kubernetes.io/enforce: baseline
+    pod-security.kubernetes.io/audit: baseline
+    pod-security.kubernetes.io/warn: restricted
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: sandbox-router-svc
+  namespace: sandbox-router
+  labels:
+    app: sandbox-router
+    app.kubernetes.io/part-of: copilot-sandbox
+spec:
+  # ClusterIP-only — never exposed through the public Gateway. Reachable in-cluster only.
+  type: ClusterIP
+  selector:
+    app: sandbox-router
+  ports:
+    - name: http
+      protocol: TCP
+      port: 8080
+      targetPort: 8080
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sandbox-router-deployment
+  namespace: sandbox-router
+  labels:
+    app: sandbox-router
+    app.kubernetes.io/part-of: copilot-sandbox
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: sandbox-router
+  template:
+    metadata:
+      labels:
+        app: sandbox-router
+        app.kubernetes.io/part-of: copilot-sandbox
+    spec:
+      # PSS baseline: the router runs as uid 1000 (non-root) without full restricted hardening.
+      # seccompProfile and capability drops are NOT required at baseline.
+      securityContext:
+        runAsUser: 1000
+        runAsGroup: 1000
+        runAsNonRoot: true
+      containers:
+        - name: router
+          # AKS: pulled from ACR (attached via managed identity at cluster create, so
+          # no imagePullSecret is required). 20-deploy.sh substitutes ACR_LOGIN_SERVER + ROUTER_IMAGE_TAG.
+          # ROUTER_IMAGE_TAG is pinned independently of IMAGE_TAG — defaults to aks1 in 20-deploy.sh.
+          image: ${ACR_LOGIN_SERVER}/sandbox-router:${ROUTER_IMAGE_TAG}
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: PROXY_TIMEOUT_SECONDS
+              value: "180"
+          ports:
+            - containerPort: 8080
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: 8080
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            timeoutSeconds: 5
+            failureThreshold: 6
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 8080
+            initialDelaySeconds: 10
+            periodSeconds: 15
+            timeoutSeconds: 5
+            failureThreshold: 6
+          resources:
+            requests:
+              cpu: "250m"
+              memory: "256Mi"
+            limits:
+              cpu: "1000m"
+              memory: "512Mi"
+          securityContext:
+            allowPrivilegeEscalation: false

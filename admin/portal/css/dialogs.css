@@ -1,0 +1,113 @@
+/* ========================================
+   Portal Prototype Framework — Dialogs CSS
+   Azure Portal–faithful dialog styling
+   ======================================== */
+
+/* ---- Dialog Overlay ---- */
+.dialog-overlay {
+    display: none;
+    position: fixed;
+    inset: 0;
+    z-index: 350;
+    background: rgba(0,0,0,.4);
+    justify-content: center;
+    align-items: center;
+}
+
+/* ---- Dialog Box ---- */
+.dialog {
+    background: var(--color-surface);
+    border-radius: 0;
+    box-shadow: var(--shadow-level4);
+    width: 460px;
+    max-width: 92vw;
+    max-height: 85vh;
+    display: flex;
+    flex-direction: column;
+    animation: dialog-in .2s ease;
+}
+@keyframes dialog-in {
+    from { opacity: 0; transform: scale(.96); }
+    to { opacity: 1; transform: scale(1); }
+}
+
+.dialog-header {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 16px 20px;
+    border-bottom: 1px solid var(--color-border);
+}
+.dialog-header h3 {
+    font-size: 16px;
+    font-weight: 600;
+    margin: 0;
+    color: var(--color-text);
+}
+.dialog-icon { font-size: 20px; }
+
+.dialog-header.danger {
+    border-bottom-color: var(--color-error);
+}
+.dialog-header.warning {
+    border-bottom-color: var(--color-warning);
+}
+
+.dialog-body {
+    padding: 16px 20px;
+    font-size: 13px;
+    line-height: 1.5;
+    color: var(--color-text);
+    overflow-y: auto;
+    min-height: 0;
+    flex: 1 1 auto;
+}
+.dialog-body p { margin-bottom: 8px; }
+.dialog-body p:last-child { margin-bottom: 0; }
+
+.danger-text {
+    color: var(--color-error);
+    font-weight: 600;
+    font-size: 12px;
+}
+.warning-text {
+    color: var(--color-warning);
+    font-weight: 600;
+    font-size: 12px;
+}
+
+.dialog-footer {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 8px;
+    padding: 12px 20px;
+    border-top: 1px solid var(--color-border);
+}
+
+/* ---- Confirm Input ---- */
+.confirm-input {
+    width: 100%;
+    height: var(--control-height);
+    padding: 0 8px;
+    border: 1px solid var(--control-border);
+    border-radius: var(--radius);
+    font-size: 13px;
+    font-family: var(--font);
+    line-height: 20px;
+    color: var(--color-text);
+    background: var(--control-bg);
+    outline: none;
+    transition: border-color var(--transition);
+    margin-top: 6px;
+}
+.confirm-input:hover { border-color: var(--control-border-hover); }
+.confirm-input:focus { border-color: var(--control-border-focus); box-shadow: var(--shadow-focus); }
+
+/* ---- Danger / Warning Dialog Border ---- */
+.danger-dialog {
+    border-top: 3px solid var(--color-error);
+}
+.warning-dialog {
+    border-top: 3px solid var(--color-warning);
+}

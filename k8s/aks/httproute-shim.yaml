@@ -1,0 +1,48 @@
+# HTTPRoute — exposes the copilot-shim's Mission Control API through the PUBLIC
+# AKS Gateway. This is the host-facing entrypoint the GitHub Copilot CLI hits.
+#
+# The CLI sets:
+#   COPILOT_MC_BASE_URL = https://__HOST__/agents
+# and issues Mission Control calls under /agents/* (e.g. /agents/tasks,
+# /agents/tasks/{id}/events, /agents/tasks/{id}/steer). This route matches that
+# PathPrefix and forwards to the shim Service.
+#
+# Request path (AKS):
+#   CLImain -> public LB (copilot-aks-gateway-approuting-istio) :443
+#       -> Gateway (copilot-aks-gateway) https listener, TLS terminated with cert
+#       -> HTTPRoute (this) hostname __HOST__ + PathPrefix:/agents
+#       -> copilot-shim Service :7777 (same ns copilot-sandbox — no ReferenceGrant)
+#       -> shim pod :7777 (serves /agents/* + /healthz)
+#
+# WHY ONLY /agents IS PUBLIC: on AKS the Gateway is internet-facing, so we expose the
+# minimum surface. The shim->router hop (post-bind /message + /events, addressed by
+# X-Sandbox-ID) is kept INTERNAL — the shim calls the in-cluster sandbox-router
+# Service directly (see shim.yaml GATEWAY_BASE_URL and README.md "Router design").
+# There is deliberately NO router HTTPRoute on this public Gateway.
+#
+# The Gateway listener uses `allowedRoutes.from: Same`, and this HTTPRoute lives in
+# the same namespace (copilot-sandbox) as the Gateway, so it attaches without a
+# ReferenceGrant. The backendRef Service `copilot-shim` is also same-namespace.
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: copilot-shim-aks-route
+  namespace: copilot-sandbox
+  labels:
+    app.kubernetes.io/part-of: copilot-sandbox
+spec:
+  parentRefs:
+    - name: copilot-aks-gateway
+  hostnames:
+    # Managed-domain host; Basher substitutes __HOST__ via envsubst (matches the
+    # Gateway listener hostname so the route binds to the https listener).
+    - ${HOST}
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /agents
+      backendRefs:
+        # Same-namespace Service (copilot-sandbox) — no ReferenceGrant required.
+        - name: copilot-shim
+          port: 7777

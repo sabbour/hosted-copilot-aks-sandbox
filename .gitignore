@@ -1,0 +1,65 @@
+# Squad: ignore runtime state (logs, inbox, sessions)
+.squad/
+.squad/log/
+.squad/decisions/inbox/
+.squad/sessions/
+.squad/.scratch/
+.squad/.cache/
+# Squad: SubSquad activation file (local to this machine)
+.squad-workstream
+
+# Copilot capture output — contains live tokens
+captures/
+
+# .NET build artifacts
+**/bin/
+**/obj/
+**/publish/
+
+# Node.js
+node_modules/
+
+# Shim runtime logs — may contain redacted-but-sensitive request data; must NOT be committed
+shim-logs/
+**/shim-logs/
+
+# Docker save temp images
+*.tar
+
+# AKS admin secret — filled-in copy of k8s/aks/admin-secret.yaml.template; contains ADMIN_TOKEN
+k8s/aks/admin-secret.yaml
+
+# ── Public-repo publish exclusions ────────────────────────────────────────────
+# The published repo ships ONLY the root README.md as documentation. Exclude the
+# docs/ folder (protocol RE, design analyses, ADRs, integration notes) and every
+# other Markdown file anywhere in the tree (component READMEs, migration guides,
+# specs, copilot-instructions). The root README.md is re-included below.
+docs/
+*.md
+!/README.md
+!/copilot-sandbox/CopilotSession/README.md
+!/shim/README.md
+
+# Playwright test artifacts
+**/test-results/
+**/playwright-report/
+
+# RE capture tooling (the instrument used to reverse-engineer the protocol) — not published
+capture/
+
+# AI-orchestration meta (internal Squad/agent team tooling — not part of the published product)
+.copilot/
+.github/agents/
+admin/portal/.github/agents/
+
+# Squad MCP server config (internal team tooling)
+.mcp.json
+
+# ASP.NET DataProtection / credential key material accidentally written into source (never publish)
+copilot-sandbox/CopilotSession/key-*.xml
+copilot-sandbox/CopilotSession/*=
+
+# Local dev config with real credentials (Azure/OpenAI/GitHub keys) — never publish.
+# A sanitized admin/portal/local-config.example.json documents the expected shape.
+local-config.json
+**/local-config.json

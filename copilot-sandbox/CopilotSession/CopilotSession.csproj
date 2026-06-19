@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>CopilotSession</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <!--
+      Copilot SDK (.NET). Confirmed package name from the cookbook research
+      (cookbook/copilot-sdk/dotnet/pr-visualization.md -> `dotnet add package GitHub.Copilot.SDK`).
+      Namespace: `GitHub.Copilot`. The SDK is a thin client over the bundled
+      Copilot CLI running in server mode (JSON-RPC over stdio); it spawns and
+      manages the CLI process. Wired in Phase C (real SDK integration).
+    -->
+    <PackageReference Include="GitHub.Copilot.SDK" Version="1.0.1" />
+  </ItemGroup>
+</Project>

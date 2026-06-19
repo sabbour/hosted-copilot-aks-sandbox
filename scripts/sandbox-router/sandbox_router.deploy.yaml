@@ -1,0 +1,77 @@
+# Sandbox Router workload (agent-sandbox v0.4.6) for the local K3s/k3d PoC.
+# Vendored & adapted from:
+#   kubernetes-sigs/agent-sandbox v0.4.6
+#   clients/python/agentic-sandbox-client/sandbox-router/sandbox_router.yaml
+#
+# Adaptations for single-node k3d:
+#   - image set to the locally-built/imported tag `sandbox-router:v0.4.6`
+#   - imagePullPolicy: Never (image is `k3d image import`-ed, not in a registry)
+#   - replicas reduced 2 -> 1 (single node PoC)
+#   - topologySpreadConstraints removed (single node, no zones)
+#
+# Apply into the `sandbox-router` namespace:
+#   kubectl apply -n sandbox-router -f sandbox_router.deploy.yaml
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: sandbox-router-svc
+  labels:
+    app: sandbox-router
+spec:
+  type: ClusterIP
+  selector:
+    app: sandbox-router
+  ports:
+  - name: http
+    protocol: TCP
+    port: 8080
+    targetPort: 8080
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sandbox-router-deployment
+  labels:
+    app: sandbox-router
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: sandbox-router
+  template:
+    metadata:
+      labels:
+        app: sandbox-router
+    spec:
+      containers:
+      - name: router
+        image: sandbox-router:v0.4.6
+        imagePullPolicy: Never
+        env:
+        - name: PROXY_TIMEOUT_SECONDS
+          value: "180"
+        ports:
+        - containerPort: 8080
+        readinessProbe:
+          httpGet:
+            path: /healthz
+            port: 8080
+          initialDelaySeconds: 5
+          periodSeconds: 5
+        livenessProbe:
+          httpGet:
+            path: /healthz
+            port: 8080
+          initialDelaySeconds: 10
+          periodSeconds: 10
+        resources:
+          requests:
+            cpu: "250m"
+            memory: "256Mi"
+          limits:
+            cpu: "1000m"
+            memory: "512Mi"
+      securityContext:
+        runAsUser: 1000
+        runAsGroup: 1000

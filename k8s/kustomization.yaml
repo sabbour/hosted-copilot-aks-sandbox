@@ -1,0 +1,19 @@
+# Base kustomization — static cluster resources only.
+#
+# Per-session resources (pod-template.yaml, secret-template.yaml) are deliberately
+# excluded: they are templates the shim renders and applies at runtime, not static
+# manifests. Applying this kustomization sets up the namespace + RBAC the shim and
+# pods depend on.
+#
+#   kubectl apply -k k8s/
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - namespace.yaml
+  - rbac.yaml
+  - shim-config.yaml
+  - shim-deployment.yaml
+  - shim-service.yaml
+# NOTE: session-service-template.yaml and pod-template.yaml are runtime-rendered
+# templates managed by the shim — they are NOT static cluster resources.

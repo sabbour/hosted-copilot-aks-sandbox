@@ -1,0 +1,48 @@
+# HTTPRoute — exposes the copilot-shim's Mission Control API through the Gateway.
+#
+# This is the HOST-FACING entrypoint for the GitHub Copilot CLI. The CLI sets
+#   COPILOT_MC_BASE_URL = http://<host>:<port>/agents
+# and issues Mission Control calls under /agents/* (e.g. /agents/tasks,
+# /agents/tasks/{id}/events, /agents/tasks/{id}/steer). Those calls carry NO
+# X-Sandbox-ID header, so they fall through to THIS route (PathPrefix:/agents)
+# rather than the router route.
+#
+# Request path:
+#   host:8081 -> k3d serverlb :80 -> K3s klipper-lb -> traefik web entryPoint :8000
+#       -> Gateway (copilot-sandbox-gateway, listener :8000)
+#       -> HTTPRoute (this) PathPrefix:/agents
+#       -> copilot-shim Service :7777 (ns copilot-sandbox, same ns — no ReferenceGrant)
+#       -> shim pod :7777 (serves /agents/* + /healthz)
+#
+# ┌─ ROUTE DISAMBIGUATION vs sandbox-router-route (httproute.yaml) ───────────────┐
+# │ sandbox-router-route: match PathPrefix:/ + header X-Sandbox-ID =~ ".+"        │
+# │ shim-route (this):     match PathPrefix:/agents, NO header constraint         │
+# │                                                                               │
+# │ Gateway API rule precedence (HTTPRoute spec, "matching precedence") orders by │
+# │ (1) longest PathPrefix, then (2) method match, then (3) header-match count.   │
+# │ - Inbound MC calls (/agents/*, no X-Sandbox-ID): only THIS route matches      │
+# │   (the router route additionally requires X-Sandbox-ID, which is absent).     │
+# │ - Shim OUTBOUND /message + /events to the router: carry X-Sandbox-ID and are  │
+# │   NOT under /agents -> only sandbox-router-route matches. No collision.       │
+# │ - Hypothetical /agents/* request that ALSO carried X-Sandbox-ID would match   │
+# │   both; the longer prefix (/agents) wins -> shim. The CLI never sends that.   │
+# └───────────────────────────────────────────────────────────────────────────────┘
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: copilot-shim-route
+  namespace: copilot-sandbox
+  labels:
+    app.kubernetes.io/part-of: copilot-sandbox
+spec:
+  parentRefs:
+    - name: copilot-sandbox-gateway
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /agents
+      backendRefs:
+        # Same-namespace Service (copilot-sandbox) — no ReferenceGrant required.
+        - name: copilot-shim
+          port: 7777

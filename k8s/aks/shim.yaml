@@ -1,0 +1,197 @@
+# Shim Deployment + Service — AKS variant of k8s/shim-deployment.yaml +
+# k8s/shim-service.yaml. The copilot-shim is the HTTP shim that allocates/tears down
+# per-session sandbox pods (via agent-sandbox SandboxClaims) on behalf of the GitHub
+# Copilot CLI, and proxies post-bind session traffic to the sandbox-router.
+#
+# DIFFERENCES FROM THE k3d BASE (k8s/shim-deployment.yaml):
+#   1. image: pulled from ACR — __ACR_LOGIN_SERVER__/copilot-shim:__IMAGE_TAG__
+#      (the k3d base uses a locally-imported `copilot-sandbox-shim:e2e2`). ACR is
+#      attached to the cluster via managed identity at create time (Basher,
+#      `az aks ... --attach-acr`), so NO imagePullSecret is needed here.
+#   2. GATEWAY_BASE_URL points at the INTERNAL sandbox-router ClusterIP, NOT the
+#      public Gateway (see "Router design" below + README.md). On AKS the Gateway is
+#      internet-facing, so the shim->router hop must stay in-cluster.
+#   3. POD_IMAGE points at the ACR session image (used only by any raw-pod fallback;
+#      the warm-pool/SandboxTemplate path drives the actual sandbox image).
+# Everything else (port 7777, app: copilot-shim label, non-root uid 1001 security
+# context, probes, shim-config mount) is preserved from the base.
+#
+# ┌─ ROUTER DESIGN (AKS): keep the shim->router hop INTERNAL ─────────────────────────┐
+# │ In the k3d path BOTH the CLI->shim hop AND the shim->router hop traversed the    │
+# │ same public Traefik Gateway (disambiguated by path vs the X-Sandbox-ID header).  │
+# │ On AKS the Gateway is PUBLIC, so we do NOT expose the sandbox-router on it.       │
+# │ Instead the public Gateway routes ONLY /agents -> shim (httproute-shim.yaml), and │
+# │ the shim reaches the router DIRECTLY over in-cluster Service DNS:                  │
+# │   GATEWAY_BASE_URL = http://sandbox-router-svc.sandbox-router.svc.cluster.local:8080
+# │ The router then proxies by X-Sandbox-ID to <sandbox-id>.copilot-sandbox.svc:8080. │
+# │ Because this hop is a plain ClusterIP call (no Gateway/HTTPRoute), it needs NO    │
+# │ ReferenceGrant and is never reachable from the internet. The shim still MUST send │
+# │ `X-Sandbox-Port: 8080` (router default is 8888) and `X-Sandbox-ID: <name>` per    │
+# │ request — that is shim-side config, unchanged from the k3d contract.              │
+# └───────────────────────────────────────────────────────────────────────────────────┘
+#
+# NOTE: this Deployment reads pod-template.yaml from the shared base `shim-config`
+# ConfigMap (k8s/shim-config.yaml) at /etc/shim/pod-template.yaml — that ConfigMap is
+# namespace-shared, AKS-agnostic, and carries NO secrets. Apply it as a prerequisite
+# (see README.md apply order). The shim exposes GET /healthz for the probes.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: copilot-shim
+  namespace: copilot-sandbox
+  labels:
+    app: copilot-shim
+    app.kubernetes.io/part-of: copilot-sandbox
+spec:
+  replicas: 1  # Single writer — sessions are tracked in-memory.
+  selector:
+    matchLabels:
+      app: copilot-shim
+  template:
+    metadata:
+      labels:
+        app: copilot-shim
+        app.kubernetes.io/part-of: copilot-sandbox
+    spec:
+      serviceAccountName: shim-sa
+      # SECURITY (PSS `restricted`): the shim image runs as non-root uid 1001
+      # (shim/Dockerfile). These contexts keep the pod `restricted`-PSS compatible so
+      # it schedules in the restricted-enforced copilot-sandbox namespace.
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1001
+        runAsGroup: 1001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: shim
+          # ACR-hosted image. ACR is attached to the cluster via managed identity at
+          # create time, so no imagePullSecret is required.
+          image: ${ACR_LOGIN_SERVER}/copilot-shim:${IMAGE_TAG}
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault
+          ports:
+            - name: http
+              containerPort: 7777
+          env:
+            - name: PORT
+              value: "7777"
+            - name: K8S_MODE
+              value: "true"
+            - name: POD_NAMESPACE
+              value: copilot-sandbox
+            # Cluster identity for the "session bound" status line (Issue A).
+            - name: CLUSTER_NAME
+              value: "copilot-sandbox-aks"
+            - name: CLUSTER_REGION
+              value: "westus2"
+            - name: CLUSTER_ISOLATION
+              value: "kata"
+            # agent-sandbox served version (matches the installed v0.4.6 controller).
+            - name: SANDBOX_API_VERSION
+              value: v1alpha1
+            # Post-bind /message + /events route through the agent-sandbox router
+            # (header-addressed: X-Sandbox-ID + X-Sandbox-Port:8080). On AKS this
+            # points at the INTERNAL router Service directly (shim->router->pod),
+            # NOT the public Gateway — see the "Router design" box above. The public
+            # Gateway only ever carries /agents -> shim.
+            # GitHub-identity auth posture: the shim introspects the caller's GitHub
+            # token via GET https://api.github.com/user and enforces per-task ownership.
+            # GITHUB_API_BASE_URL is intentionally unset — the code defaults to
+            # https://api.github.com. The public Gateway is acceptable because auth is
+            # enforced here at L7; no IP-lock is required.
+            - name: GITHUB_TOKEN_AUTH
+              value: "1"
+            # Static allowlist: comma-separated numeric GitHub user IDs permitted to
+            # use the shim (second authz gate, read by Basher's shim code). Sourced
+            # from the copilot-shim-allowlist ConfigMap so it is editable without
+            # rebuilding the image or touching this Deployment spec.
+            # Empty = any authenticated user is allowed.
+            - name: GITHUB_ALLOWED_USER_IDS
+              valueFrom:
+                configMapKeyRef:
+                  name: copilot-shim-allowlist
+                  key: GITHUB_ALLOWED_USER_IDS
+            # Admin UI + API token (admin v1.3). Gates every /admin/* API route,
+            # separate from the GitHub identity auth on /agents/*. Sourced from the
+            # copilot-admin-secret Secret (k8s/aks/admin-secret.yaml — created from
+            # admin-secret.yaml.template, gitignored). optional:true so the shim
+            # still starts without it; /admin/* API then returns 401 until set.
+            - name: ADMIN_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: copilot-admin-secret
+                  key: ADMIN_TOKEN
+                  optional: true
+            - name: ENTRA_CLIENT_ID
+              value: "2cfbe99c-9192-4948-9389-03a9b3efe717"
+            - name: ENTRA_TENANT_ID
+              value: "72f988bf-86f1-41af-91ab-2d7cd011db47"
+            - name: GATEWAY_BASE_URL
+              value: http://sandbox-router-svc.sandbox-router.svc.cluster.local:8080
+            # Used only by any raw-pod fallback; the warm-pool/SandboxTemplate path
+            # (sandbox-template-kata.yaml) drives the actual sandbox image. Pointed at
+            # the ACR session image so a fallback still pulls from the registry.
+            - name: POD_IMAGE
+              value: ${ACR_LOGIN_SERVER}/copilot-session:${IMAGE_TAG}
+            - name: POD_TEMPLATE_PATH
+              value: /etc/shim/pod-template.yaml
+          volumeMounts:
+            - name: shim-config
+              mountPath: /etc/shim/pod-template.yaml
+              subPath: pod-template.yaml
+              readOnly: true
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "128Mi"
+            limits:
+              cpu: "500m"
+              memory: "256Mi"
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 7777
+            initialDelaySeconds: 5
+            periodSeconds: 15
+            timeoutSeconds: 3
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: 7777
+            initialDelaySeconds: 3
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+      volumes:
+        - name: shim-config
+          configMap:
+            # Shared base ConfigMap (k8s/shim-config.yaml) — apply as a prerequisite.
+            name: shim-config
+---
+# ClusterIP Service for the copilot-shim. Fronted by the public Gateway via
+# httproute-shim.yaml (PathPrefix:/agents). Also reachable in-cluster and via
+# `kubectl -n copilot-sandbox port-forward svc/copilot-shim 7777:7777` for debugging.
+apiVersion: v1
+kind: Service
+metadata:
+  name: copilot-shim
+  namespace: copilot-sandbox
+  labels:
+    app: copilot-shim
+    app.kubernetes.io/part-of: copilot-sandbox
+spec:
+  type: ClusterIP
+  selector:
+    app: copilot-shim
+  ports:
+    - name: http
+      port: 7777
+      targetPort: 7777
+      protocol: TCP

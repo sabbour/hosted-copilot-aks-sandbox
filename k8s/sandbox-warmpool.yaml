@@ -1,0 +1,43 @@
+# SandboxWarmPool — keeps N pre-warmed CopilotSession pods ready for instant claim.
+#
+# The pool stamps `spec.replicas` identical, session-AGNOSTIC pods from the
+# `copilot-session` SandboxTemplate (sandbox-template.yaml). On allocation the shim
+# creates a SandboxClaim with `warmpool: default` and NO env; the controller adopts
+# a ready pod from this pool in well under a second (no image pull / schedule on the
+# hot path), then the pool refills behind the adoption. Per-session token/repo are
+# delivered post-adoption via the pod's /bind endpoint (late binding) — never env,
+# because env + warm pool is rejected by the controller (see sandbox-template.yaml).
+# The single-use bind token that authenticates /bind is delivered as a SHA-256 HASH
+# on a per-claim pod annotation (downward API) — see docs/k8s/bind-delivery.md.
+#
+# Consumed by the agent-sandbox extensions controller (v0.4.6).
+apiVersion: extensions.agents.x-k8s.io/v1alpha1
+kind: SandboxWarmPool
+metadata:
+  name: copilot-session
+  namespace: copilot-sandbox
+  labels:
+    app.kubernetes.io/part-of: copilot-sandbox
+spec:
+  sandboxTemplateRef:
+    name: copilot-session
+
+  # ── Sizing ────────────────────────────────────────────────────────────────────
+  # `replicas` = how many warm pods sit idle waiting to be claimed. This is a
+  # latency-vs-cost dial:
+  #   - Each warm pod holds its requests reservation (256Mi / 250m) while idle, so
+  #     standing cost ~= replicas x requests. On a single-node K3s box keep this low.
+  #   - Too low -> claims outpace refill and fall to the COLD path (fresh stamp +
+  #     image-cached start), losing the sub-second win under bursts.
+  #   - Too high -> idle pods waste node capacity.
+  # Start at 2 for the PoC (absorbs a small burst while the pool refills). The pool
+  # exposes the `scale` subresource, so an HPA can drive `replicas` from real demand
+  # later (upstream examples/hpa-swp-scaling/). Tune from claim-rate telemetry.
+  replicas: 2
+
+  # updateStrategy governs what happens to already-warm pods when the template's
+  # podTemplate spec changes (e.g. a new image digest):
+  #   OnReplenish (default) — replace stale warm pods only as they're consumed.
+  #   Recreate              — delete stale warm pods immediately on a spec change.
+  # OnReplenish avoids churning healthy idle pods; uncomment to override.
+  # updateStrategy: OnReplenish

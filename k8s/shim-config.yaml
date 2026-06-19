@@ -1,0 +1,115 @@
+# ConfigMap that bundles pod-template.yaml so the shim Deployment can read it
+# from /etc/shim/pod-template.yaml without needing filesystem access to the repo.
+#
+# NOTE: The placeholder values inside pod-template.yaml are replaced by the shim
+# at RUNTIME via string substitution before the rendered manifest is sent to the
+# K8s API. They are not Kubernetes template variables.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: shim-config
+  namespace: copilot-sandbox
+  labels:
+    app.kubernetes.io/part-of: copilot-sandbox
+data:
+  pod-template.yaml: |
+    # Session pod template — NOT a Deployment.
+    #
+    # The shim renders one Pod per Copilot session by substituting placeholders, then
+    # creates it via the K8s API (shim-sa). Pod lifecycle == session lifecycle:
+    # created on allocation, deleted on session end/timeout. restartPolicy: Never means
+    # a crash surfaces as a session failure rather than a silent restart.
+    #
+    # Placeholders the shim replaces (literal string substitution):
+    #   SESSION_ID              — short DNS-safe session id; also injected as ADC_SANDBOX_ID
+    #   GIT_USER_NAME_PLACEHOLDER — git user.name (from task request)
+    #   GIT_USER_EMAIL_PLACEHOLDER — git user.email (from task request)
+    #   GIT_CLONE_URL_PLACEHOLDER — HTTPS clone URL for the target repo
+    #   GIT_REPO_NAME_PLACEHOLDER — directory name for the clone (e.g. "my-repo")
+    #
+    # The COPILOT_GITHUB_TOKEN is NOT inlined here — it is mounted from the per-session Secret
+    # (see secret-template.yaml), which the shim creates alongside the pod and deletes
+    # on teardown.
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      name: sandbox-SESSION_ID
+      namespace: copilot-sandbox
+      labels:
+        app: copilot-sandbox
+        app.kubernetes.io/part-of: copilot-sandbox
+        session-id: SESSION_ID
+    spec:
+      serviceAccountName: sandbox-pod-sa
+      automountServiceAccountToken: false
+      restartPolicy: Never
+      # Pod-level security context — runs as root to match ADC sandbox behavior.
+      securityContext: {}
+
+      initContainers: []
+
+      containers:
+        - name: copilot-sandbox
+          image: copilot-sandbox-pod:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8080
+          env:
+            - name: COPILOT_GITHUB_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: sandbox-token-SESSION_ID
+                  key: token
+            - name: COPILOT_GIT_USER_NAME
+              value: GIT_USER_NAME_PLACEHOLDER
+            - name: COPILOT_GIT_USER_EMAIL
+              value: GIT_USER_EMAIL_PLACEHOLDER
+            - name: GIT_CLONE_URL
+              value: GIT_CLONE_URL_PLACEHOLDER
+            - name: GIT_REPO_NAME
+              value: GIT_REPO_NAME_PLACEHOLDER
+            - name: SESSION_ID
+              value: SESSION_ID
+            - name: COPILOT_ALLOW_ALL
+              value: "true"
+            - name: COPILOT_CUSTOM_INSTRUCTIONS_DIRS
+              value: "/"
+            - name: ADC_SANDBOX_ID
+              value: SESSION_ID
+          volumeMounts:
+            - name: workspace
+              mountPath: /workspace
+          resources:
+            requests:
+              memory: "256Mi"
+              cpu: "250m"
+            limits:
+              memory: "1Gi"
+              cpu: "1000m"
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8080
+            initialDelaySeconds: 10
+            periodSeconds: 30
+            timeoutSeconds: 3
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8080
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          securityContext:
+            allowPrivilegeEscalation: false
+            runAsUser: 0
+            runAsGroup: 0
+            capabilities:
+              drop: ["ALL"]
+
+      volumes:
+        - name: workspace
+          emptyDir: {}

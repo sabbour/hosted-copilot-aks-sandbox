@@ -1,0 +1,82 @@
+# manager-ui Deployment + Service
+#
+# Serves the "GitHub Copilot Kubernetes Sandbox Manager" React app (admin/).
+# This is a SEPARATE deployment from copilot-shim — it runs Nginx serving the
+# built React static files. The admin API backend lives in copilot-shim and is
+# reached via the HTTPRoute rewrite rule in admin-ui-route.yaml:
+#
+#   sandbox-manager.<domain>/api/* → copilot-shim:7777  (rewrite /api → /admin)
+#   sandbox-manager.<domain>/*     → manager-ui:80       (React static files)
+#
+# Build + push:
+#   az acr build --registry <ACR> --image copilot-manager-ui:<tag> --file admin/Dockerfile admin/
+#
+# Image placeholder: ${ACR_LOGIN_SERVER}/copilot-manager-ui:${MANAGER_IMAGE_TAG}
+# (Basher's deploy script substitutes via envsubst, same pattern as shim.yaml)
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: copilot-manager-ui
+  namespace: copilot-sandbox
+  labels:
+    app: copilot-manager-ui
+    app.kubernetes.io/part-of: copilot-sandbox
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: copilot-manager-ui
+  template:
+    metadata:
+      labels:
+        app: copilot-manager-ui
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 101   # nginx user
+        runAsGroup: 101
+      containers:
+        - name: manager-ui
+          image: ${ACR_LOGIN_SERVER}/copilot-manager-ui:${MANAGER_IMAGE_TAG}
+          ports:
+            - containerPort: 8080
+          readinessProbe:
+            httpGet:
+              path: /
+              port: 8080
+            initialDelaySeconds: 3
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /
+              port: 8080
+            initialDelaySeconds: 5
+            periodSeconds: 15
+          resources:
+            requests:
+              cpu: 50m
+              memory: 32Mi
+            limits:
+              cpu: 200m
+              memory: 64Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: false   # nginx needs /tmp and /var/cache/nginx
+            capabilities:
+              drop: ["ALL"]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: copilot-manager-ui
+  namespace: copilot-sandbox
+  labels:
+    app: copilot-manager-ui
+    app.kubernetes.io/part-of: copilot-sandbox
+spec:
+  selector:
+    app: copilot-manager-ui
+  ports:
+    - port: 80
+      targetPort: 8080
+      name: http

@@ -1,0 +1,31 @@
+# Per-session Service template — NOT a static cluster resource.
+#
+# The shim renders one Service per Copilot session by substituting SESSION_ID,
+# then creates it via the K8s API (shim-sa). A stable Service name means the
+# pod is always reachable at a predictable DNS address regardless of pod restarts
+# (pod IPs change; Service DNS does not).
+#
+# After creation, the pod is reachable inside the cluster at:
+#   http://sandbox-{SESSION_ID}.copilot-sandbox.svc.cluster.local:8080
+#
+# Lifecycle: created alongside the pod on session start, deleted with the pod
+# on session end/timeout.
+#
+# Placeholder the shim replaces (literal string substitution):
+#   SESSION_ID — short, DNS-safe session id (matches the pod label)
+apiVersion: v1
+kind: Service
+metadata:
+  name: sandbox-SESSION_ID
+  namespace: copilot-sandbox
+  labels:
+    app: copilot-sandbox
+    session-id: SESSION_ID
+spec:
+  selector:
+    session-id: SESSION_ID
+  ports:
+    - name: http
+      port: 8080
+      targetPort: 8080
+  type: ClusterIP

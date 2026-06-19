@@ -1,0 +1,48 @@
+# NetworkPolicy — allow the Traefik Gateway data plane to reach the shim's :7777.
+#
+# WHY THIS EXISTS:
+# networkpolicy.yaml installs a `default-deny-ingress` policy that selects EVERY
+# pod in copilot-sandbox, including the shim (:7777). That default-deny is correct
+# while the shim is only a CLIENT. But the Mission Control mission fronts the shim
+# with the Traefik Gateway:
+#
+#   host:8081 -> serverlb:80 -> klipper-lb -> traefik (kube-system) :8000
+#       -> Gateway (copilot-sandbox-gateway) -> HTTPRoute (copilot-shim-route)
+#       -> copilot-shim Service :7777 -> shim pod :7777
+#
+# Traefik runs in kube-system, so the Gateway hop to the shim is INGRESS to the
+# shim pod and is dropped by default-deny (observed: 502 Bad Gateway at the edge
+# even though the shim serves /agents/tasks=200 via port-forward). This policy is
+# the scoped re-permit that networkpolicy.yaml's comment explicitly defers to
+# "Basher" ("If something in-cluster ever needs to reach the shim's :7777 directly
+# (e.g. a router fronting the shim), add a scoped allow-ingress policy for
+# `app: copilot-shim` here."). Kept in its own file to avoid editing the
+# bind-contract NetworkPolicy set.
+#
+# SCOPE: ingress to app=copilot-shim on TCP/7777 ONLY from the Traefik pod in
+# kube-system. NetworkPolicies are additive, so this widens default-deny by
+# exactly one allowed source. K3s enforces NetworkPolicy via kube-router.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-traefik-to-shim-7777
+  namespace: copilot-sandbox
+  labels:
+    app.kubernetes.io/part-of: copilot-sandbox
+spec:
+  podSelector:
+    matchLabels:
+      app: copilot-shim
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: traefik
+      ports:
+        - protocol: TCP
+          port: 7777

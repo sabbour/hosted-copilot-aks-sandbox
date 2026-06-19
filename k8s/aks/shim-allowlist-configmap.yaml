@@ -1,0 +1,31 @@
+# ConfigMap: copilot-shim-allowlist
+#
+# Provides the GITHUB_ALLOWED_USER_IDS env var to the copilot-shim container
+# as a second authz gate (applied AFTER GitHub-token authentication).
+#
+# Semantics:
+#   Empty string ("")  => any successfully authenticated GitHub user is allowed.
+#   Non-empty string   => comma-separated numeric GitHub user IDs; only those IDs
+#                         may access the shim. All other authenticated users receive
+#                         a 403 response.
+#
+# To append additional IDs, edit the value below and restart the shim so pods
+# pick up the new env at start time:
+#
+#   kubectl edit configmap copilot-shim-allowlist -n copilot-sandbox
+#   # Change the value to e.g. "103856,42,999"
+#   kubectl rollout restart deployment/copilot-shim -n copilot-sandbox
+#
+# NOTE: env-from-configmap is read at pod start, NOT live-reloaded. A restart is
+# required for changes to take effect.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: copilot-shim-allowlist
+  namespace: copilot-sandbox
+  labels:
+    app.kubernetes.io/part-of: copilot-sandbox
+data:
+  # Seed: the operator's GitHub user IDs. Append more as needed, comma-separated.
+  # 103856 = sabbour, 115764242 = asabbour_microsoft (EMU)
+  GITHUB_ALLOWED_USER_IDS: "103856,115764242"

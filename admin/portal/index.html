@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <!-- TODO: Remove 'unsafe-inline' from script-src once inline event handlers and new Function() are refactored out -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://alcdn.msauth.net; style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; img-src 'self' data: https://avatars.githubusercontent.com https://*.azure.com blob:; connect-src 'self' https://*.azure.com https://api.github.com https://graph.microsoft.com https://login.microsoftonline.com https://*.services.ai.azure.com http://localhost:*; frame-src https://login.microsoftonline.com https://shell.azure.com; font-src 'self' https://cdn.jsdelivr.net">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
+    <meta http-equiv="Pragma" content="no-cache">
+    <meta http-equiv="Expires" content="0">
+    <title>Copilot Sandbox Manager for Azure Kubernetes Service — Microsoft Azure</title>
+    <link rel="stylesheet" href="css/portal.css">
+    <link rel="stylesheet" href="css/blades.css">
+    <link rel="stylesheet" href="css/wizard.css">
+    <link rel="stylesheet" href="css/dialogs.css">
+    <link rel="stylesheet" href="css/auth-base.css">
+    <link rel="stylesheet" href="css/copilot-base.css">
+    <link rel="stylesheet" href="css/copilot.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/themes/prism-tomorrow.min.css" crossorigin="anonymous">
+    <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='4' fill='%230078D4'/><text x='16' y='22' text-anchor='middle' fill='white' font-size='14' font-family='Segoe UI'>Az</text></svg>">
+</head>
+<body>
+    <!-- Top Bar -->
+    <header class="portal-topbar">
+        <button class="topbar-hamburger" title="Toggle menu"><img src="azure/icons/commands/hamburger.svg" class="az-icon icon-topbar" alt="Menu" draggable="false"></button>
+        <a class="topbar-brand" onclick="navigateTo('sessions-list')" style="cursor:pointer;text-decoration:none;color:inherit;">
+            <img src="azure/icons/commands/azure-a.svg" class="az-icon icon-topbar brand-icon" alt="Azure" draggable="false">
+            Microsoft Azure
+        </a>
+        <div class="topbar-center">
+            <div class="topbar-search">
+                <img src="azure/icons/fluent/search.svg" class="topbar-search-icon" alt="" draggable="false">
+                <input type="text" placeholder="Search resources, services, and docs (G+/)">
+            </div>
+            <button class="cp-topbar-btn" title="Copilot" style="opacity:0.5;cursor:default;"><span class="cp-icon"></span> Copilot</button>
+        </div>
+        <div class="topbar-actions">
+            <button class="topbar-btn" title="Notifications" id="notificationBtn"><img src="azure/icons/fluent/alert.svg" class="az-icon icon-topbar" alt="Notifications" draggable="false"><span class="topbar-badge"></span></button>
+            <div class="topbar-avatar" style="display:flex;align-items:center;justify-content:center;width:32px;height:32px;">
+                <img src="azure/icons/fluent/person.svg" class="az-icon icon-topbar" alt="User" draggable="false">
+            </div>
+        </div>
+    </header>
+
+    <!-- Notification Panel -->
+    <div class="notif-panel" id="notificationPanel">
+        <div class="notif-header">Notifications</div>
+        <div class="notif-list">
+            <div class="notif-item">
+                <div class="notif-item-title"><img src="azure/icons/status/info.svg" class="az-icon icon-sm" alt="" draggable="false"> No new notifications</div>
+                <div class="notif-item-desc">Notifications from your resources will appear here.</div>
+                <div class="notif-item-time">just now</div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Login overlay (blocks entire UI until Entra auth completes) -->
+    <div id="loginOverlay" style="
+        position:fixed;inset:0;z-index:9999;
+        background:#f3f2f1;
+        display:flex;align-items:center;justify-content:center;
+        flex-direction:column;gap:0;">
+        <div style="
+            background:#fff;border-radius:4px;
+            box-shadow:0 6.4px 14.4px rgba(0,0,0,.132),0 1.2px 3.6px rgba(0,0,0,.108);
+            width:400px;max-width:92vw;overflow:hidden;">
+            <!-- Header bar -->
+            <div style="background:#0078D4;padding:20px 28px 18px;">
+                <div style="display:flex;align-items:center;gap:10px;margin-bottom:6px;">
+                    <img src="azure/icons/commands/azure-a.svg" style="width:24px;height:24px;filter:brightness(0) invert(1);" alt="" draggable="false">
+                    <span style="color:#fff;font-size:13px;font-weight:400;opacity:0.9;">Microsoft Azure</span>
+                </div>
+                <div style="color:#fff;font-size:20px;font-weight:300;line-height:1.35;">Copilot Sandbox Manager<br><span style="font-weight:400;opacity:0.85;">for Azure Kubernetes Service</span></div>
+            </div>
+            <!-- Body -->
+            <div style="padding:28px 28px 24px;">
+                <div style="font-size:14px;color:#323130;margin-bottom:6px;font-weight:600;">Sign in required</div>
+                <div style="font-size:13px;color:#605e5c;margin-bottom:24px;line-height:1.5;">
+                    Access to this portal requires authentication with your Microsoft account.
+                </div>
+                <button id="loginBtn" onclick="sandboxSignIn()" style="
+                    width:100%;padding:10px 16px;
+                    background:#0078D4;color:#fff;
+                    border:none;border-radius:2px;
+                    font-size:13px;font-family:inherit;
+                    cursor:pointer;font-weight:600;
+                    display:flex;align-items:center;justify-content:center;gap:8px;">
+                    <img src="azure/icons/fluent/person.svg" style="width:16px;height:16px;filter:brightness(0) invert(1);" alt="" draggable="false">
+                    Sign in with Microsoft
+                </button>
+                <div id="loginStatus" style="margin-top:12px;font-size:12px;color:#605e5c;text-align:center;min-height:18px;"></div>
+            </div>
+        </div>
+        <div style="margin-top:24px;font-size:11px;color:#605e5c;">
+            &copy; Microsoft Corporation. All rights reserved.
+        </div>
+    </div>
+
+    <!-- Main Layout -->
+    <div class="portal-body">
+        <!-- Left Sidebar -->
+        <nav class="portal-sidebar" id="portalSidebar">
+            <!-- Sidebar content rendered dynamically by JS based on current context -->
+        </nav>
+
+        <!-- Content Area -->
+        <main class="portal-content" id="portalContent">
+            <!-- Content is rendered dynamically by JS -->
+        </main>
+    </div>
+
+    <!-- Azure loading dots -->
+    <div class="azure-loader" id="azureLoader">
+        <div class="azure-loader-content">
+            <div class="azure-loader-dots">
+                <div class="azure-dot"></div>
+                <div class="azure-dot"></div>
+                <div class="azure-dot"></div>
+            </div>
+            <div class="azure-loader-text" id="azureLoaderText">Loading...</div>
+        </div>
+    </div>
+
+    <!-- Copilot Chat Panel -->
+    <div class="cp-panel" id="copilotPanel"></div>
+
+    <!-- Toast container -->
+    <div class="toast-container" id="toastContainer"></div>
+
+    <!-- Side panel overlay -->
+    <div class="panel-overlay" id="panelOverlay" style="display:none">
+        <div class="panel-container" id="panelContainer"></div>
+    </div>
+
+    <!-- Dialog overlay -->
+    <div class="dialog-overlay" id="dialogOverlay">
+        <div id="dialogContainer"></div>
+    </div>
+
+    <!-- Wizard overlay -->
+    <div class="wizard-overlay" id="wizardOverlay" style="display:none">
+        <div class="wizard-container" id="wizardContainer"></div>
+    </div>
+
+    <!-- MSAL for Entra ID auth (jsdelivr CDN — already in CSP) -->
+    <script src="https://cdn.jsdelivr.net/npm/@azure/msal-browser@2/lib/msal-browser.min.js" crossorigin="anonymous"></script>
+    <!-- Sandbox auth layer (fetch interceptor + sign-in/out) -->
+    <script src="js/auth.js"></script>
+
+    <!-- Framework (reusable across prototypes) -->
+    <script src="js/framework/utils.js"></script>
+    <script src="js/framework/icons.js"></script>
+    <script src="js/framework/components.js"></script>
+    <script src="js/framework/wizard-base.js"></script>
+    <script src="js/framework/dialog-base.js"></script>
+    <script src="js/framework/azure-api-base.js"></script>
+    <script src="js/framework/core.js"></script>
+
+    <!-- App Configuration (product-specific routing, sidebar, breadcrumbs) -->
+    <script src="js/app.js"></script>
+
+    <!-- Implementation: Data -->
+    <script src="js/data.js"></script>
+
+    <!-- Implementation: Blades -->
+    <script src="js/blades/sessions-list.js"></script>
+    <script src="js/blades/allowlist.js"></script>
+    <script src="js/blades/pool.js"></script>
+    <script src="js/blades/audit.js"></script>
+    <script src="js/blades/connect.js"></script>
+    <script src="js/blades/cloud-shell.js"></script>
+    <script src="js/blades/cluster-setup.js"></script>
+    <script src="js/blades/llm-config.js"></script>
+</body>
+</html>

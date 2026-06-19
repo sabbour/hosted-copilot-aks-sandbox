@@ -1,0 +1,84 @@
+# RBAC — agent-sandbox permissions for the shim (additive to rbac.yaml).
+#
+# In agent-sandbox mode the shim stops creating raw Pods/Services itself and instead
+# drives the agent-sandbox CRDs: it creates one SandboxClaim per session (which the
+# controller binds to a warm pod), reads Sandbox status to learn readiness +
+# serviceFQDN, and reads the shared SandboxTemplate/SandboxWarmPool it depends on.
+#
+# RECONCILE WITH rbac.yaml: the `shim-sa` ServiceAccount and the `shim-pod-manager`
+# Role (pods/secrets/services CRUD — the RAW-pod mode) are defined in rbac.yaml. We
+# do NOT redefine shim-sa here. This file ADDS a second, narrowly-scoped Role for
+# the CRDs and binds it to the same shim-sa. Raw-pod RBAC stays until the shim fully
+# cuts over to agent-sandbox mode, at which point shim-pod-manager's pods/services
+# verbs can be trimmed. NOTE: the bind-token delivery model is now RESOLVED
+# (docs/k8s/bind-delivery.md) and uses a downward-API HASH carried on a claim
+# annotation — it needs NO per-claim bind Secret, so shim-pod-manager's `secrets`
+# verbs are NOT required for the bind path and can be dropped once raw-pod mode is
+# retired.
+#
+# Namespaced only — no cluster-wide access. The agent-sandbox CONTROLLER (running in
+# agent-sandbox-system) owns Pod/Service/PVC GC; the shim never touches those here.
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: shim-sandbox-manager
+  namespace: copilot-sandbox
+  labels:
+    app.kubernetes.io/part-of: copilot-sandbox
+rules:
+  # Core Sandbox CR: the controller creates these from claims; the shim reads them
+  # to derive readiness (status.conditions[Ready]) and the pod URL
+  # (status.serviceFQDN). create/delete retained so the shim can also drive the core
+  # Sandbox directly (phase-1 core-Sandbox mode) without a warm pool.
+  - apiGroups: ["agents.x-k8s.io"]
+    resources: ["sandboxes"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: ["agents.x-k8s.io"]
+    resources: ["sandboxes/status"]
+    verbs: ["get"]
+  # SandboxClaim: the shim's per-session allocation handle against the warm pool.
+  # The shim also uses the claim to DELIVER the bind-token HASH: it sets
+  # `spec.additionalPodMetadata.annotations[bind.copilot-sandbox.githubcopilot.com/
+  # token-hash]` on the claim it creates, and the controller propagates that onto the
+  # adopted warm pod (see docs/k8s/bind-delivery.md). That delivery needs NO extra
+  # verbs beyond create/update/patch on sandboxclaims below — the annotation rides
+  # the claim the shim already owns. The chosen model deliberately needs NO Secret
+  # CRUD for the bind path (no per-claim bind Secret is created) and NO pods/exec
+  # (the shim mints the token, so it never reads a token back from the pod).
+  - apiGroups: ["extensions.agents.x-k8s.io"]
+    resources: ["sandboxclaims"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: ["extensions.agents.x-k8s.io"]
+    resources: ["sandboxclaims/status"]
+    verbs: ["get"]
+  # READ-ONLY pods access: lets the shim resolve the bound pod's IP and readiness on
+  # the warm path when the per-sandbox headless-Service DNS is "too fresh to resolve"
+  # (deep-dive §4.1, managed-agents use_pod_ip). This is address resolution ONLY —
+  # the bind token/hash is NEVER read from the pod here (no get on secrets, no
+  # pods/exec, no patch). The pod itself carries no SA token, so a compromised pod
+  # cannot use this grant.
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch"]
+  # Template + WarmPool: elevated to create/update/patch so the admin portal's
+  # "Install Components" flow can apply them directly without cluster-admin access.
+  - apiGroups: ["extensions.agents.x-k8s.io"]
+    resources: ["sandboxtemplates", "sandboxwarmpools"]
+    verbs: ["get", "list", "watch", "create", "update", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: shim-sandbox-manager-binding
+  namespace: copilot-sandbox
+  labels:
+    app.kubernetes.io/part-of: copilot-sandbox
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: shim-sandbox-manager
+subjects:
+  - kind: ServiceAccount
+    name: shim-sa          # defined in rbac.yaml
+    namespace: copilot-sandbox

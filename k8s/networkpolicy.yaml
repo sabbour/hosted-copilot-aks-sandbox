@@ -1,0 +1,138 @@
+# NetworkPolicy — the network layer of the /bind security contract (Linus,
+# docs/k8s/bind-contract.md §2.3 "NetworkPolicy layer", §5.2.2/§5.2.3).
+#
+# These policies are DEFENSE-IN-DEPTH layered UNDER the claim-scoped one-time bind
+# token (the primary auth). The token authenticates the binder; these policies make
+# sure an attacker who somehow learns a bind token still cannot reach the warm pod's
+# :8080 to use it (T1 bind hijack), and limit where a compromised pod can send an
+# exfiltrated GitHub token (T2 exfiltration).
+#
+# ┌─ ⚠ K3s ENFORCEMENT CAVEAT — VERIFY BEFORE RELYING ON THIS (bind-contract §6) ─┐
+# │ NetworkPolicy is only as real as the CNI that enforces it. K3s's default      │
+# │ flannel backend does NOT enforce NetworkPolicy — under plain flannel these    │
+# │ objects are DOCUMENTATION, not enforcement, and the bind token becomes the    │
+# │ ONLY control. K3s normally ships an embedded kube-router-based network-policy  │
+# │ controller that DOES enforce; a policy-capable CNI (Calico/Cilium) also works.│
+# │ Basher is verifying the running cluster's enforcement separately (scripts/     │
+# │ k3s-setup.ps1 / docs/k8s/k3s-install.md). Until confirmed, treat the network   │
+# │ layer of T1/T2 as best-effort and lean on the bind token + single-use CAS.    │
+# └───────────────────────────────────────────────────────────────────────────────┘
+#
+# Secret-handling skill compliance: committed file, carries NO secrets.
+#
+# Selectors used below:
+#   sandbox/warm pods  -> app: copilot-sandbox   (sandbox-template.yaml podTemplate)
+#   shim pod           -> app: copilot-shim       (shim-deployment.yaml)
+#   namespace          -> kubernetes.io/metadata.name: copilot-sandbox (auto label)
+---
+# 1) DEFAULT-DENY all ingress in the namespace. Empty podSelector = every pod;
+#    Ingress policyType with no rules = deny all inbound. Anything we want to allow
+#    must be re-permitted by a more specific policy below (policies are additive).
+#
+#    NOTE: this also covers the shim pod (:7777). That is fine in this architecture:
+#    the shim is a CLIENT to the sandbox pods (it calls /bind, /message), not an
+#    in-cluster server, and dev access is via `kubectl port-forward` which goes
+#    kubelet->pod and BYPASSES NetworkPolicy. If something in-cluster ever needs to
+#    reach the shim's :7777 directly (e.g. a router fronting the shim), Basher should
+#    add a scoped allow-ingress policy for `app: copilot-shim` here.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-ingress
+  namespace: copilot-sandbox
+  labels:
+    app.kubernetes.io/part-of: copilot-sandbox
+spec:
+  podSelector: {}            # all pods in the namespace
+  policyTypes:
+    - Ingress
+  # no ingress rules => deny all ingress
+---
+# 2) ALLOW ingress to the sandbox/warm pods on :8080 ONLY from the shim (and,
+#    gated, the router). This is the scoped re-permit on top of default-deny — it
+#    is what authenticates the binder at the NETWORK layer (bind-contract §5.2.2).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-shim-to-sandbox-8080
+  namespace: copilot-sandbox
+  labels:
+    app.kubernetes.io/part-of: copilot-sandbox
+spec:
+  podSelector:
+    matchLabels:
+      app: copilot-sandbox    # the warm/session pods
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        # The shim is the legitimate binder: it POSTs /bind and proxies /message,
+        # /events, /health. Match it by namespace + pod label.
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: copilot-sandbox
+          podSelector:
+            matchLabels:
+              app: copilot-shim
+        # ── ENABLED: the sandbox-router (phase 3). The router proxies SESSION
+        #    traffic (/message, /events) to pods on :8080. The router must NEVER be
+        #    on the /bind path (bind-contract T5 confused-deputy) — /bind stays
+        #    shim->pod direct. CONFIRMED against the live cluster (2026-06-18):
+        #    router pod label `app=sandbox-router` in namespace `sandbox-router`,
+        #    which carries the kubelet-set built-in label
+        #    `kubernetes.io/metadata.name=sandbox-router`.
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: sandbox-router
+          podSelector:
+            matchLabels:
+              app: sandbox-router
+      ports:
+        - protocol: TCP
+          port: 8080                # hard contract — CopilotSession binds :8080
+---
+# 3) EGRESS allow-list for the sandbox/warm pods. Default-deny egress + explicitly
+#    permit only (a) DNS and (b) the GitHub API / Copilot endpoints the SDK needs.
+#    Limits where a compromised pod can send an exfiltrated GitHub token (T2).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: sandbox-egress-allowlist
+  namespace: copilot-sandbox
+  labels:
+    app.kubernetes.io/part-of: copilot-sandbox
+spec:
+  podSelector:
+    matchLabels:
+      app: copilot-sandbox
+  policyTypes:
+    - Egress
+  egress:
+    # (a) DNS resolution — required for the pod to resolve api.github.com etc. and
+    #     to resolve in-cluster service FQDNs. UDP+TCP/53 to kube-dns/CoreDNS.
+    - to:
+        - namespaceSelector: {}      # CoreDNS runs in kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    # (b) GitHub API / Copilot endpoints over HTTPS for the SDK (POST /agents/tasks
+    #     etc.) plus the git remote used by the clone.
+    #
+    #     ⚠ CONFIRM THE EXACT DESTINATIONS (bind-contract §5.2.3, deep-dive §6):
+    #     vanilla NetworkPolicy only supports IP CIDRs, NOT FQDNs. The block below
+    #     is intentionally OPEN (0.0.0.0/0 :443) as a PLACEHOLDER so the PoC works —
+    #     it does NOT yet constrain egress to GitHub. To make T2 real, replace the
+    #     0.0.0.0/0 CIDR with the pinned GitHub/Copilot CIDR ranges (e.g. from
+    #     https://api.github.com/meta), or adopt an FQDN-aware policy engine
+    #     (Cilium) if available on the cluster. Egress CIDRs/hosts = OPEN ITEM.
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0          # PLACEHOLDER — pin to GitHub/Copilot CIDRs
+      ports:
+        - protocol: TCP
+          port: 443

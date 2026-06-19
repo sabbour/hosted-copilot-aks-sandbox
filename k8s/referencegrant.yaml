@@ -1,0 +1,33 @@
+# ReferenceGrant — authorizes the CROSS-NAMESPACE backendRef in httproute.yaml.
+#
+# The HTTPRoute `sandbox-router-route` lives in namespace `copilot-sandbox`, but the
+# router Service it forwards to (`sandbox-router-svc:8080`) lives in namespace
+# `sandbox-router`. Gateway API forbids cross-namespace references by default; the
+# referent namespace (`sandbox-router`) must explicitly grant access via a
+# ReferenceGrant, otherwise the backendRef is rejected (ResolvedRefs=False,
+# reason RefNotPermitted) and traffic 500s.
+#
+# This grant lives in the REFERENT namespace (`sandbox-router`) and permits any
+# HTTPRoute in namespace `copilot-sandbox` to reference Services in this namespace.
+#
+# Confirmed live (2026-06-18): Service `sandbox-router-svc` (port 8080) in ns
+# `sandbox-router`; HTTPRoute `sandbox-router-route` in ns `copilot-sandbox`.
+#
+# Secret-handling skill compliance: committed file, carries NO secrets.
+apiVersion: gateway.networking.k8s.io/v1beta1
+kind: ReferenceGrant
+metadata:
+  name: copilot-sandbox-httproute-to-router-svc
+  namespace: sandbox-router
+  labels:
+    app.kubernetes.io/part-of: copilot-sandbox
+spec:
+  # FROM: HTTPRoutes in the copilot-sandbox namespace.
+  from:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      namespace: copilot-sandbox
+  # TO: core/v1 Services in this (sandbox-router) namespace.
+  to:
+    - group: ""
+      kind: Service

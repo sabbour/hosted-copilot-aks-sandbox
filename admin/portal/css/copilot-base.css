@@ -1,0 +1,507 @@
+/* ========================================
+   Copilot Panel Base — Framework
+   Reusable Copilot chat panel styles for any
+   Azure Portal prototype. Namespace: cp-
+   ======================================== */
+
+/* ---- Copilot Topbar Button ---- */
+.cp-topbar-btn {
+    background: #ffffff;
+    border: 1px solid #d1d1d1;
+    color: #242424;
+    height: 26px;
+    padding: 0 12px;
+    border-radius: 4px;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    font-weight: 600;
+    font-family: inherit;
+    transition: background 0.15s ease, border-color 0.15s ease;
+    white-space: nowrap;
+    flex-shrink: 0;
+}
+.cp-topbar-btn:hover { background: #e8f0fe; border-color: #c4d7f5; }
+.cp-topbar-btn:active { background: #d3e3fd; border-color: #a8c7f0; }
+
+/* Copilot icon (Fluent SVG) */
+.cp-icon {
+    width: 20px;
+    height: 20px;
+    background: url('../azure/icons/fluent/copilot.svg') no-repeat center/contain;
+    display: inline-block;
+    flex-shrink: 0;
+}
+.cp-icon-sm {
+    width: 16px;
+    height: 16px;
+}
+.cp-icon-lg {
+    width: 24px;
+    height: 24px;
+}
+.cp-icon-xl {
+    width: 32px;
+    height: 32px;
+}
+
+/* ---- Copilot Side Panel ---- */
+.cp-panel {
+    position: fixed;
+    top: 40px;
+    right: 0;
+    bottom: 0;
+    width: 420px;
+    max-width: 100vw;
+    background: #fff;
+    box-shadow: -2px 0 12px rgba(0,0,0,0.15);
+    z-index: 400;
+    display: flex;
+    flex-direction: column;
+    transform: translateX(100%);
+    transition: transform 0.25s ease;
+}
+.cp-panel.cp-panel-open {
+    transform: translateX(0);
+}
+
+/* ---- Panel Header ---- */
+.cp-header {
+    display: flex;
+    align-items: center;
+    padding: 12px 16px;
+    border-bottom: 1px solid var(--color-border);
+    flex-shrink: 0;
+    gap: 8px;
+    background: #fff;
+}
+.cp-header-title {
+    font-size: 16px;
+    font-weight: 600;
+    color: #242424;
+    margin: 0;
+    flex: 1;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+.cp-header-actions {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+}
+.cp-header-btn {
+    background: none;
+    border: none;
+    width: 32px;
+    height: 32px;
+    border-radius: 4px;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: #616161;
+    transition: background 0.15s;
+}
+.cp-header-btn:hover { background: #f5f5f5; }
+.cp-header-btn:active { background: #ebebeb; }
+.cp-header-btn img { filter: none; }
+
+/* ---- Demo Mode Notice ---- */
+.cp-demo-notice {
+    background: #fff8e5;
+    border-bottom: 1px solid #ffe6a0;
+    padding: 6px 16px;
+    font-size: 12px;
+    color: #6b5900;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+}
+
+/* ---- Chat Messages Area ---- */
+.cp-messages {
+    flex: 1;
+    overflow-y: auto;
+    padding: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+}
+
+/* ---- Welcome Screen ---- */
+.cp-welcome {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding-top: 24px;
+    gap: 16px;
+}
+.cp-welcome-icon {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+.cp-welcome-greeting {
+    font-size: 20px;
+    font-weight: 600;
+    color: #242424;
+    text-align: center;
+}
+.cp-welcome-subtitle {
+    font-size: 13px;
+    color: #616161;
+    text-align: center;
+    max-width: 320px;
+    line-height: 1.5;
+}
+
+/* ---- Suggestion Cards ---- */
+.cp-suggestions {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    width: 100%;
+    padding: 0 8px;
+    margin-top: 8px;
+}
+.cp-suggestion {
+    background: #fff;
+    border: 1px solid #e0e0e0;
+    border-radius: 8px;
+    padding: 12px 16px;
+    font-size: 13px;
+    color: #242424;
+    cursor: pointer;
+    transition: background 0.15s, border-color 0.15s, box-shadow 0.15s;
+    text-align: left;
+    line-height: 1.4;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+.cp-suggestion:hover {
+    background: #f5f5f5;
+    border-color: #c4c4c4;
+    box-shadow: 0 1px 4px rgba(0,0,0,0.08);
+}
+.cp-suggestion:active {
+    background: #ebebeb;
+}
+.cp-suggestion .cp-icon {
+    flex-shrink: 0;
+}
+
+/* ---- Resource Context Badge ---- */
+.cp-resource-context {
+    background: #f5f5f5;
+    border: 1px solid #e0e0e0;
+    border-radius: 6px;
+    padding: 8px 12px;
+    margin: 0 8px 4px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+    color: #424242;
+}
+.cp-resource-context .cp-resource-name {
+    font-weight: 600;
+    color: #242424;
+}
+.cp-resource-context .cp-resource-sub {
+    font-size: 11px;
+    color: #757575;
+    margin-top: 1px;
+}
+
+/* ---- Chat Bubble: User ---- */
+.cp-msg {
+    display: flex;
+    gap: 8px;
+    align-items: flex-start;
+}
+.cp-msg-user {
+    flex-direction: row-reverse;
+}
+.cp-msg-avatar {
+    width: 28px;
+    height: 28px;
+    border-radius: 50%;
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 12px;
+    font-weight: 600;
+    color: #fff;
+}
+.cp-msg-user .cp-msg-avatar {
+    background: #0078d4;
+}
+.cp-msg-ai .cp-msg-avatar {
+    background: transparent;
+}
+.cp-msg-bubble {
+    max-width: 85%;
+    padding: 10px 14px;
+    border-radius: 10px;
+    font-size: 12px;
+    line-height: 1.5;
+    word-break: break-word;
+}
+.cp-msg-user .cp-msg-bubble {
+    background: #e8f0fe;
+    color: #1a1a1a;
+    border-bottom-right-radius: 2px;
+}
+.cp-msg-ai .cp-msg-bubble {
+    background: #f5f5f5;
+    color: #242424;
+    border-bottom-left-radius: 2px;
+}
+.cp-msg-ai .cp-msg-bubble p {
+    margin: 0 0 8px;
+}
+.cp-msg-ai .cp-msg-bubble p:last-child {
+    margin-bottom: 0;
+}
+.cp-msg-ai .cp-msg-bubble code {
+    background: #e8e8e8;
+    padding: 1px 5px;
+    border-radius: 3px;
+    font-family: Consolas, 'Courier New', monospace;
+    font-size: 12px;
+}
+.cp-msg-ai .cp-msg-bubble pre {
+    background: #1e1e1e;
+    color: #d4d4d4;
+    padding: 10px 12px;
+    border-radius: 6px;
+    overflow-x: auto;
+    font-size: 12px;
+    margin: 8px 0;
+}
+.cp-msg-ai .cp-msg-bubble pre code {
+    background: none;
+    padding: 0;
+    color: inherit;
+}
+.cp-msg-ai .cp-msg-bubble ul,
+.cp-msg-ai .cp-msg-bubble ol {
+    margin: 4px 0 8px;
+    padding-left: 20px;
+}
+.cp-msg-ai .cp-msg-bubble li {
+    margin-bottom: 4px;
+}
+.cp-msg-ai .cp-msg-bubble strong {
+    font-weight: 600;
+}
+
+/* ---- Typing Indicator ---- */
+.cp-typing {
+    display: flex;
+    gap: 8px;
+    align-items: flex-start;
+}
+.cp-typing-dots {
+    display: flex;
+    gap: 4px;
+    padding: 12px 16px;
+    background: #f5f5f5;
+    border-radius: 10px;
+    border-bottom-left-radius: 2px;
+}
+.cp-typing-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: #9e9e9e;
+    animation: cp-bounce 1.4s infinite both;
+}
+.cp-typing-dot:nth-child(2) { animation-delay: 0.2s; }
+.cp-typing-dot:nth-child(3) { animation-delay: 0.4s; }
+
+@keyframes cp-bounce {
+    0%, 80%, 100% { transform: scale(0.6); opacity: 0.4; }
+    40% { transform: scale(1); opacity: 1; }
+}
+
+/* ---- Chat Input Area ---- */
+.cp-input-area {
+    border-top: 1px solid var(--color-border);
+    padding: 12px 16px;
+    flex-shrink: 0;
+    background: #fff;
+}
+.cp-input-row {
+    display: flex;
+    align-items: flex-end;
+    gap: 8px;
+    background: #f5f5f5;
+    border: 1px solid #e0e0e0;
+    border-radius: 8px;
+    padding: 8px 12px;
+    transition: border-color 0.15s;
+}
+.cp-input-row:focus-within {
+    border-color: #0078d4;
+    box-shadow: 0 0 0 1px #0078d4;
+}
+.cp-input-textarea {
+    flex: 1;
+    border: none;
+    background: none;
+    resize: none;
+    font-family: inherit;
+    font-size: 13px;
+    line-height: 1.4;
+    color: #242424;
+    outline: none;
+    min-height: 20px;
+    max-height: 120px;
+    overflow-y: auto;
+}
+.cp-input-textarea::placeholder {
+    color: #9e9e9e;
+}
+.cp-send-btn {
+    background: #0078d4;
+    border: none;
+    width: 32px;
+    height: 32px;
+    border-radius: 50%;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    transition: background 0.15s, opacity 0.15s;
+}
+.cp-send-btn:hover { background: #106ebe; }
+.cp-send-btn:disabled {
+    opacity: 0.4;
+    cursor: default;
+    background: #0078d4;
+}
+.cp-send-btn svg {
+    fill: #fff;
+}
+
+/* ---- Disclaimer ---- */
+.cp-disclaimer {
+    text-align: center;
+    font-size: 11px;
+    color: #9e9e9e;
+    padding: 4px 16px 8px;
+    flex-shrink: 0;
+}
+
+/* ---- "Discuss with Copilot" button (reusable in findings tables) ---- */
+.cp-discuss-btn {
+    background: #fff;
+    border: 1px solid #d0d0d0;
+    border-radius: 4px;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 12px;
+    font-size: 12px;
+    font-family: inherit;
+    color: #242424;
+    transition: background 0.15s, border-color 0.15s;
+    white-space: nowrap;
+    vertical-align: middle;
+}
+.cp-discuss-btn:hover {
+    background: #f5f5f5;
+    border-color: #b0b0b0;
+}
+.cp-discuss-btn:active {
+    background: #ebebeb;
+}
+.cp-discuss-btn .cp-icon {
+    width: 14px;
+    height: 14px;
+}
+
+/* ---- Agent Button ---- */
+.cp-agent-btn {
+    background: none;
+    border: 1px solid #e0e0e0;
+    border-radius: 4px;
+    padding: 4px 10px;
+    font-size: 12px;
+    font-family: inherit;
+    color: #616161;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    transition: background 0.15s, border-color 0.15s;
+}
+.cp-agent-btn:hover {
+    background: #f5f5f5;
+    border-color: #c4c4c4;
+}
+
+/* ---- New Message Overlay ---- */
+.cp-new-message-overlay {
+    position: absolute;
+    bottom: 80px;
+    left: 50%;
+    transform: translateX(-50%) translateY(8px);
+    background: #0078d4;
+    color: #fff;
+    padding: 6px 16px;
+    border-radius: 16px;
+    font-size: 13px;
+    font-weight: 500;
+    cursor: pointer;
+    box-shadow: 0 2px 8px rgba(0, 120, 212, 0.35);
+    z-index: 10;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.2s ease, transform 0.2s ease;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    white-space: nowrap;
+}
+.cp-new-message-overlay.cp-visible {
+    opacity: 1;
+    pointer-events: auto;
+    transform: translateX(-50%) translateY(0);
+}
+.cp-new-message-overlay:hover {
+    background: #106ebe;
+}
+.cp-new-message-overlay svg {
+    fill: currentColor;
+}
+
+/* ---- Scrollbar Styling ---- */
+.cp-messages::-webkit-scrollbar {
+    width: 6px;
+}
+.cp-messages::-webkit-scrollbar-track {
+    background: transparent;
+}
+.cp-messages::-webkit-scrollbar-thumb {
+    background: #d0d0d0;
+    border-radius: 3px;
+}
+.cp-messages::-webkit-scrollbar-thumb:hover {
+    background: #b0b0b0;
+}
+
+/* ---- Responsive: body offset when panel is open ---- */
+body.cp-panel-active .portal-body {
+    margin-right: 420px;
+    transition: margin-right 0.25s ease;
+}
