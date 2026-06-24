@@ -617,9 +617,28 @@ const SECRET_KEYS = new Set([
   "access_token",
   "bind_token",
   "proxy-authorization",
+  // Attachment payloads are allowed, but their raw bytes must never be logged.
+  "data_url",
+  "dataurl",
+  "base64",
+  "content_base64",
+  "contentbase64",
+  "image_data",
+  "imagedata",
+  "file_data",
+  "filedata",
 ]);
 
 const REDACTED = "***redacted***";
+const ALLOWED_IMAGE_MIME_TYPES = new Set([
+  "image/png",
+  "image/jpeg",
+  "image/jpg",
+  "image/gif",
+  "image/webp",
+  "image/bmp",
+  "image/avif",
+]);
 
 // Mask an Authorization-style header value, preserving the auth scheme prefix
 // (e.g. "Bearer ***redacted***") so logs stay diagnostically useful.
@@ -639,6 +658,14 @@ function redactString(str) {
   out = out.replace(
     /("?(?:github_token|access_token|bind_token|token)"?\s*[:=]\s*"?)([^"'\s,}&]+)/gi,
     `$1${REDACTED}`
+  );
+  out = out.replace(
+    /("?(?:data_url|dataUrl|base64|content_base64|contentBase64|image_data|imageData|file_data|fileData)"?\s*[:=]\s*"?)([^"'\s,}&]+)/gi,
+    `$1${REDACTED}`
+  );
+  out = out.replace(
+    /data:[^"'\s,}]+;base64,[A-Za-z0-9+/=]+/gi,
+    `data:image/*;base64,${REDACTED}`
   );
   return out;
 }
@@ -672,6 +699,80 @@ function deepRedact(value) {
 function redactSecrets(obj) {
   if (obj == null) return obj;
   return deepRedact(obj);
+}
+
+function normalizeAttachments(value) {
+  if (!value) return [];
+  if (Array.isArray(value)) return value.filter(Boolean);
+  if (typeof value === "object") {
+    if (Array.isArray(value.attachments)) return value.attachments.filter(Boolean);
+    if (Array.isArray(value.items)) return value.items.filter(Boolean);
+    return [value];
+  }
+  return [];
+}
+
+function normalizeAttachmentKey(value) {
+  return String(value || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+}
+
+function getAttachmentField(item, names) {
+  if (!item || typeof item !== "object") return "";
+  const wanted = new Set(names.map(normalizeAttachmentKey));
+  for (const [key, val] of Object.entries(item)) {
+    if (!wanted.has(normalizeAttachmentKey(key))) continue;
+    if (typeof val === "string") return val.trim();
+    if (val == null) return "";
+    return String(val).trim();
+  }
+  return "";
+}
+
+function getAttachmentMimeType(item) {
+  const direct = getAttachmentField(item, ["mime_type", "mimeType", "content_type", "contentType"]);
+  if (direct) return direct.toLowerCase();
+
+  const dataUrl = getAttachmentField(item, ["data_url", "dataUrl"]);
+  const match = /^data:([^;,]+)(?:;[^,]*)?,/i.exec(dataUrl);
+  if (match && match[1]) return match[1].toLowerCase();
+
+  return "";
+}
+
+function hasInlineAttachmentData(item) {
+  return Boolean(
+    getAttachmentField(item, ["data_url", "dataUrl"]) ||
+    getAttachmentField(item, ["base64", "content_base64", "contentBase64"])
+  );
+}
+
+function isSupportedImageAttachment(item) {
+  if (!item || typeof item !== "object") return false;
+  const mime = getAttachmentMimeType(item);
+  return ALLOWED_IMAGE_MIME_TYPES.has(mime) && hasInlineAttachmentData(item);
+}
+
+function summarizeAttachments(value) {
+  const attachments = normalizeAttachments(value);
+  if (attachments.length === 0) return "";
+
+  const names = [];
+  for (const item of attachments.slice(0, 3)) {
+    if (!item || typeof item !== "object") continue;
+    const name = item.name || item.file_name || item.fileName || item.filename || item.title;
+    if (name) names.push(String(name));
+  }
+
+  const noun = attachments.length === 1 ? "attachment" : "attachments";
+  if (names.length > 0) {
+    return `📎 ${attachments.length} ${noun}: ${names.join(", ")}`;
+  }
+  return `📎 ${attachments.length} ${noun}`;
+}
+
+function filterSupportedImageAttachments(value) {
+  const attachments = normalizeAttachments(value);
+  return attachments.filter(isSupportedImageAttachment);
 }
 
 function logBlock(title, obj) {
@@ -837,6 +938,7 @@ async function forwardSteerToPod(taskId, steerRecord) {
     type: steerRecord.type || "user_message",
     content: steerRecord.content,
     external_id: steerRecord.external_id,
+    attachments: steerRecord.attachments || [],
   });
   try {
     const res = await fetch(target.url, {
@@ -1308,7 +1410,12 @@ async function allocateViaSandboxClaim(taskId, opts) {
     if (opts.branch) bindBody.branch = opts.branch;
     if (opts.problemStatement) bindBody.problem_statement = opts.problemStatement;
     if (opts.initialPrompt) bindBody.initial_prompt = opts.initialPrompt;
+    if (Array.isArray(opts.skills) && opts.skills.length > 0) bindBody.skills = opts.skills;
+    const mcpServers = getMcpServersFromConfig(opts.mcpConfig);
+    if (Object.keys(mcpServers).length > 0) bindBody.mcp_servers = mcpServers;
 
+    const sessPreBind = sessions.get(taskId);
+    if (sessPreBind) sessPreBind._bindStarted = true;
     await bindPodDirect(addr, token, bindBody);
 
     // 6. Configure the session for post-bind traffic. /message + /events route
@@ -1411,6 +1518,9 @@ function matchPath(url) {
   if (p === "/healthz") return { route: "healthz" };
   // POST /[agents/]tasks           → allocation
   if (/^\/(agents\/)?tasks$/.test(p)) return { route: "allocate" };
+  // POST /[agents/]tasks/{id}/inject
+  const injectM = p.match(/^\/(agents\/)?tasks\/([^/]+)\/inject$/);
+  if (injectM) return { route: "inject", taskId: injectM[2] };
   // GET  /[agents/]tasks/{id}/events
   const evtM = p.match(/^\/(agents\/)?tasks\/([^/]+)\/events$/);
   if (evtM) return { route: "events", taskId: evtM[2] };
@@ -1533,6 +1643,10 @@ function handleCreateTask(req, res, parsedBody, rawBody, requestRecord, principa
     mode: null,
     // Blanket permission policy set via session.permissions.setAllowAll.
     allowAllPermissions: null,
+    // Optional client-provided Copilot skills payload (name + full SKILL.md text).
+    skills: normalizeInjectedSkills(parsedBody && parsedBody.skills),
+    // Optional client-provided MCP configuration in .mcp.json-compatible shape.
+    mcpConfig: normalizeMcpConfig(parsedBody && (parsedBody.mcp_config ?? parsedBody.mcp_servers)),
     // Set true once session.shutdown/session.destroy is invoked.
     terminated: false,
     // Pod-mode bookkeeping (shim v0.4): dedup set + last-seen pod timestamp.
@@ -1549,6 +1663,7 @@ function handleCreateTask(req, res, parsedBody, rawBody, requestRecord, principa
     // K8s mode (shim v0.8): per-session pod URL and safe session ID for cleanup.
     podUrl: null,
     safeId: null,
+    _bindStarted: false,
     // agent-sandbox backend (shim v0.9): SandboxClaim name + router addressing.
     claimName: null,
     routeMode: null,
@@ -1617,6 +1732,8 @@ function handleCreateTask(req, res, parsedBody, rawBody, requestRecord, principa
       branch,
       problemStatement: parsedBody.problem_statement || "",
       initialPrompt: parsedBody.initial_prompt || "",
+      skills: sessions.get(id).skills || [],
+      mcpConfig: sessions.get(id).mcpConfig || null,
     })
       .then(({ claimName, sandboxId, addr }) => {
         console.log(`[shim] agent-sandbox ready for task ${id} → claim=${claimName} sandbox=${sandboxId} addr=${addr}`);
@@ -1637,6 +1754,158 @@ function handleCreateTask(req, res, parsedBody, rawBody, requestRecord, principa
 
   persist("task-create", { sessionId: id, request: requestRecord, response });
   sendJson(res, 201, response);
+}
+
+function normalizeInjectedSkills(skills) {
+  if (!Array.isArray(skills)) return [];
+  return skills
+    .filter((item) => item && typeof item === "object")
+    .map((item) => ({
+      name: typeof item.name === "string" ? item.name : "",
+      content: typeof item.content === "string" ? item.content : "",
+    }))
+    .filter((item) => item.name && item.content)
+    .slice(0, 50);
+}
+
+function normalizeMcpConfig(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const servers =
+    value.servers && typeof value.servers === "object" && !Array.isArray(value.servers)
+      ? value.servers
+      : value;
+  return servers && typeof servers === "object" && !Array.isArray(servers)
+    ? { servers }
+    : null;
+}
+
+function getMcpServersFromConfig(mcpConfig) {
+  if (!mcpConfig || typeof mcpConfig !== "object") return {};
+  const servers = mcpConfig.servers;
+  return servers && typeof servers === "object" && !Array.isArray(servers) ? servers : {};
+}
+
+function firstSkillLine(content, fallback) {
+  if (typeof content !== "string" || !content) return fallback;
+  const first = content
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .find(Boolean);
+  if (!first) return fallback;
+  return first.replace(/^#\s*/, "") || fallback;
+}
+
+function readLocalSkillsFromDir(dirPath) {
+  const out = [];
+  try {
+    if (!dirPath || !fs.existsSync(dirPath)) return out;
+    for (const entry of fs.readdirSync(dirPath, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      const skillFile = path.join(dirPath, entry.name, "SKILL.md");
+      if (!fs.existsSync(skillFile)) continue;
+      const content = fs.readFileSync(skillFile, "utf8");
+      out.push({ name: entry.name, content });
+    }
+  } catch (err) {
+    console.warn(`[shim] failed reading local skills from ${dirPath}: ${err.message}`);
+  }
+  return out;
+}
+
+function listSessionSkills(session) {
+  const merged = new Map();
+  for (const skill of normalizeInjectedSkills(session && session.skills)) {
+    merged.set(skill.name, { name: skill.name, description: firstSkillLine(skill.content, skill.name) });
+  }
+
+  if (!K8S_MODE) {
+    const home = process.env.HOME || process.env.USERPROFILE || "";
+    const localSources = [
+      home ? path.join(home, ".copilot", "skills") : "",
+      path.join(process.cwd(), ".copilot", "skills"),
+    ];
+    for (const dirPath of localSources) {
+      for (const skill of readLocalSkillsFromDir(dirPath)) {
+        if (!merged.has(skill.name)) {
+          merged.set(skill.name, { name: skill.name, description: firstSkillLine(skill.content, skill.name) });
+        }
+      }
+    }
+  }
+
+  return Array.from(merged.values());
+}
+
+function readLocalMcpConfig() {
+  const home = process.env.HOME || process.env.USERPROFILE || "";
+  const candidates = [
+    home ? path.join(home, ".mcp.json") : "",
+    path.join(process.cwd(), ".mcp.json"),
+  ].filter(Boolean);
+
+  for (const filePath of candidates) {
+    try {
+      if (!fs.existsSync(filePath)) continue;
+      const parsed = tryParseJson(fs.readFileSync(filePath, "utf8"));
+      const normalized = normalizeMcpConfig(parsed);
+      if (normalized) return normalized;
+    } catch (err) {
+      console.warn(`[shim] failed reading local MCP config from ${filePath}: ${err.message}`);
+    }
+  }
+  return null;
+}
+
+function listSessionMcpServers(session) {
+  const sessionServers = getMcpServersFromConfig(session && session.mcpConfig);
+  if (K8S_MODE) return sessionServers;
+  const localServers = getMcpServersFromConfig(readLocalMcpConfig());
+  return { ...localServers, ...sessionServers };
+}
+
+function handleInject(req, res, taskId, parsedBody, requestRecord, principal) {
+  const session = sessions.get(taskId);
+  if (!checkOwnership(res, session, taskId, principal)) return;
+  if (!session) return;
+
+  if (!parsedBody || typeof parsedBody !== "object" || Array.isArray(parsedBody)) {
+    sendJson(res, 400, { error: "invalid request body", detail: "expected JSON object" });
+    return;
+  }
+
+  if (K8S_MODE && (session._bindStarted || session.routeMode || session.podUrl || session.gatewayUrl)) {
+    sendJson(res, 409, { error: "already_bound", detail: "task is already bound; injection is too late" });
+    return;
+  }
+
+  let updated = false;
+  if (Object.prototype.hasOwnProperty.call(parsedBody, "skills")) {
+    session.skills = normalizeInjectedSkills(parsedBody.skills);
+    updated = true;
+  }
+  if (Object.prototype.hasOwnProperty.call(parsedBody, "mcp_config") || Object.prototype.hasOwnProperty.call(parsedBody, "mcp_servers")) {
+    session.mcpConfig = normalizeMcpConfig(parsedBody.mcp_config ?? parsedBody.mcp_servers);
+    updated = true;
+  }
+
+  if (!updated) {
+    sendJson(res, 400, { error: "invalid request body", detail: "expected 'skills' and/or 'mcp_config'" });
+    return;
+  }
+
+  const servers = getMcpServersFromConfig(session.mcpConfig);
+  persist("task-inject", {
+    taskId,
+    request: requestRecord,
+    result: { skills: session.skills.length, mcpServers: Object.keys(servers).length },
+  });
+  sendJson(res, 200, {
+    ok: true,
+    task_id: taskId,
+    queued: true,
+    skills: session.skills.length,
+    mcp_servers: Object.keys(servers).length,
+  });
 }
 
 function handleEvents(req, res, taskId, requestRecord, principal) {
@@ -1710,10 +1979,24 @@ function handleEvents(req, res, taskId, requestRecord, principal) {
 
 function handleSteer(req, res, taskId, parsedBody, requestRecord, principal) {
   const body = parsedBody && typeof parsedBody === "object" ? parsedBody : {};
+  const rawAttachments = normalizeAttachments(body.attachments);
+  const attachments = filterSupportedImageAttachments(rawAttachments);
+  const rejectedCount = rawAttachments.length - attachments.length;
+  const attachmentSummary = summarizeAttachments(attachments);
+  const content = body.content || body.message || "";
+  if (rawAttachments.length > 0 && attachments.length === 0 && !content) {
+    console.warn(`[shim] WARNING: rejected attachment-only steer; only inline raster images are allowed`);
+    sendJson(res, 415, {
+      error: "unsupported_media_type",
+      detail: "only inline raster image attachments are accepted",
+    });
+    return;
+  }
   const steerRecord = {
     type: body.type,
-    content: body.content,
+    content,
     external_id: body.external_id,
+    attachmentSummary,
     receivedAt: nowIso(),
   };
 
@@ -1732,8 +2015,14 @@ function handleSteer(req, res, taskId, parsedBody, requestRecord, principal) {
   console.log("\n" + "[shim] >>> STEER RECEIVED <<<");
   console.log(`[shim] >>> task: ${taskId}`);
   console.log(`[shim] >>> type: ${steerRecord.type}`);
-  console.log(`[shim] >>> content: ${JSON.stringify(steerRecord.content)}`);
+  console.log(`[shim] >>> content: ${JSON.stringify(attachmentSummary ? (content || attachmentSummary) : content)}`);
   console.log(`[shim] >>> external_id: ${steerRecord.external_id}`);
+  if (attachments.length > 0) {
+    console.log(`[shim] >>> attachments: ${attachmentSummary || `${attachments.length} attachment(s)`}`);
+  }
+  if (rejectedCount > 0) {
+    console.warn(`[shim] WARNING: dropped ${rejectedCount} non-image attachment(s); only inline raster images are allowed`);
+  }
   if (!session) console.log(`[shim] >>> (warning: no in-memory session for this task)`);
   console.log("");
 
@@ -1752,7 +2041,7 @@ function handleSteer(req, res, taskId, parsedBody, requestRecord, principal) {
   // `interactionId` (a permitted key) carries the steer correlation id.
   if (session && steerRecord.type === "user_message") {
     const shortId = uuidv4().replace(/-/g, "").slice(0, 12);
-    const content = body.content || body.message || "";
+    const displayContent = content || attachmentSummary || "";
     const externalId = body.external_id || body.externalId || `shim-${shortId}`;
     const lastEvt = session.events[session.events.length - 1];
     pushEvent(session, {
@@ -1761,7 +2050,7 @@ function handleSteer(req, res, taskId, parsedBody, requestRecord, principal) {
       timestamp: new Date().toISOString(),
       parentId: lastEvt && lastEvt.id ? lastEvt.id : null,
       data: {
-        content,
+        content: displayContent,
         interactionId: externalId,
       },
     });
@@ -1778,7 +2067,7 @@ function handleSteer(req, res, taskId, parsedBody, requestRecord, principal) {
         parentId: null,
         type: "session.info",
         data: {
-          message: `📨 Message received (${content.length} chars) → forwarding to ${podTarget_}: "${preview}"`,
+          message: `📨 Message received (${displayContent.length} chars) → forwarding to ${podTarget_}: "${preview || attachmentSummary}"`,
         },
       });
     }
@@ -1787,7 +2076,7 @@ function handleSteer(req, res, taskId, parsedBody, requestRecord, principal) {
   // Pod mode: forward the steered message to the backend (fire-and-forget).
   const steerSession = sessions.get(taskId);
   if ((steerSession && (steerSession.podUrl || steerSession.routeMode === "router")) || POD_BASE_URL) {
-    forwardSteerToPod(taskId, steerRecord);
+    forwardSteerToPod(taskId, { ...steerRecord, attachments });
   }
 
   persist("steer", { taskId, steer: steerRecord, request: requestRecord });
@@ -2007,6 +2296,19 @@ function handleRpc(req, res, taskId, parsedBody, requestRecord, principal) {
       case "session.send": {
         const content = params?.content ?? params?.message ?? "";
         const externalId = params?.external_id ?? params?.externalId ?? "";
+        const rawAttachments = normalizeAttachments(params?.attachments);
+        const attachments = filterSupportedImageAttachments(rawAttachments);
+        const rejectedCount = rawAttachments.length - attachments.length;
+        const attachmentSummary = summarizeAttachments(attachments);
+        const displayContent = content || attachmentSummary || "";
+        if (rawAttachments.length > 0 && attachments.length === 0 && !content) {
+          result = {
+            error: "unsupported_media_type",
+            detail: "only inline raster image attachments are accepted",
+          };
+          console.warn(`[shim] WARNING: rejected RPC session.send attachment-only payload; only inline raster images are allowed`);
+          break;
+        }
         const session = sessions.get(taskId);
         if (session) {
           const shortId = uuidv4().replace(/-/g, "").slice(0, 12);
@@ -2019,10 +2321,13 @@ function handleRpc(req, res, taskId, parsedBody, requestRecord, principal) {
             type: "user.message",
             timestamp: new Date().toISOString(),
             parentId: lastEvt && lastEvt.id ? lastEvt.id : null,
-            data: { content, interactionId: externalId },
+            data: { content: displayContent, interactionId: externalId },
           });
         }
-        forwardSteerToPod(taskId, { type: "user_message", content, external_id: externalId });
+        if (rejectedCount > 0) {
+          console.warn(`[shim] WARNING: dropped ${rejectedCount} non-image attachment(s) from RPC session.send; only inline raster images are allowed`);
+        }
+        forwardSteerToPod(taskId, { type: "user_message", content, external_id: externalId, attachments });
         console.log(`[shim] RPC session.send → forwarded user_message (reqId=${reqId})`);
         result = { ok: true };
         break;
@@ -2155,13 +2460,13 @@ function handleRpc(req, res, taskId, parsedBody, requestRecord, principal) {
         break;
 
       case "session.mcp.list":
-        console.log(`[shim] RPC ${rpcMethod} — stub (reqId=${reqId})`);
-        result = { servers: [] };
+        console.log(`[shim] RPC ${rpcMethod} → listing MCP servers (reqId=${reqId})`);
+        result = { servers: listSessionMcpServers(sessions.get(taskId)) };
         break;
 
       case "session.skills.list":
-        console.log(`[shim] RPC ${rpcMethod} — stub (reqId=${reqId})`);
-        result = { skills: [] };
+        console.log(`[shim] RPC ${rpcMethod} → listing skills (reqId=${reqId})`);
+        result = { skills: listSessionSkills(sessions.get(taskId)) };
         break;
 
       case "session.workspaces.list":
@@ -3403,6 +3708,8 @@ const server = http.createServer((req, res) => {
           sendJson(res, 200, { status: "ok", sessions: sessions.size });
         } else if (req.method === "POST" && m.route === "allocate") {
           handleCreateTask(req, res, parsedBody, rawBody, requestRecord, principal);
+        } else if (req.method === "POST" && m.route === "inject") {
+          handleInject(req, res, m.taskId, parsedBody, requestRecord, principal);
         } else if (req.method === "GET" && m.route === "getTask") {
           handleGetTask(req, res, m.taskId, requestRecord, principal);
         } else if (req.method === "GET" && m.route === "events") {
@@ -3742,4 +4049,3 @@ setInterval(() => {
     }
   }
 }, 10 * 60 * 1000).unref();
-

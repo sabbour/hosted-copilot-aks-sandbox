@@ -1,7 +1,10 @@
 using System.Collections.Concurrent;
 using System.Globalization;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 using GitHub.Copilot;
 using GHSession = GitHub.Copilot.CopilotSession;
 
@@ -103,6 +106,28 @@ public class CopilotSessionService : IAsyncDisposable
     // by toolCallId. This filters ONLY the client-facing event stream — the SDK
     // still executes report_intent internally and the model still gets its result.
     private readonly ConcurrentDictionary<string, byte> _intentToolCallIds = new();
+
+    private const int MaxAttachmentBytes = 8 * 1024 * 1024;
+    private const int MaxInjectedSkills = 50;
+    private const int MaxInjectedSkillBytes = 256 * 1024;
+    private const int MaxInjectedMcpServers = 20;
+    private const string RedactedSecret = "***redacted***";
+    private static readonly Regex SkillNameRegex = new("^[a-zA-Z0-9_-]{1,64}$", RegexOptions.Compiled);
+    private static readonly string[] ForbiddenMcpCommandFragments = ["&&", ";", "|", "`", "$(", "${", ">", "<"];
+    private static readonly HashSet<string> AllowedImageMimeTypes = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "image/png",
+        "image/jpeg",
+        "image/jpg",
+        "image/gif",
+        "image/webp",
+        "image/bmp",
+        "image/avif",
+    };
+
+    private sealed record DecodedAttachment(string FileName, string MimeType, byte[] Bytes);
+    private sealed record StoredAttachment(string FileName, string Path, string MimeType);
+    private sealed record PreparedMessage(string Prompt, IReadOnlyList<StoredAttachment> Attachments);
 
     // The agent's working directory: a writable emptyDir mount. The .NET service
     // keeps WORKDIR /app (read-only image content), but the SDK/CLI cwd — where the
@@ -210,7 +235,9 @@ public class CopilotSessionService : IAsyncDisposable
         string? repoName,
         string? branch,
         string? problemStatement,
-        string? initialPrompt)
+        string? initialPrompt,
+        JsonElement? skills,
+        JsonElement? mcpServers)
     {
         // 1. Required, non-secret field validation (400). Never log github_token.
         if (string.IsNullOrWhiteSpace(sessionId)) return BindOutcome.Bad("missing 'session_id'");
@@ -282,6 +309,15 @@ public class CopilotSessionService : IAsyncDisposable
         _branch = string.IsNullOrWhiteSpace(branch) ? null : branch!.Trim();
         _boundSessionId = sessionId;
 
+        if (skills is { } skillsEl && skillsEl.ValueKind == JsonValueKind.Array)
+        {
+            WriteSkillFiles(skillsEl);
+        }
+        if (mcpServers is { } mcpEl && mcpEl.ValueKind == JsonValueKind.Object)
+        {
+            WriteMcpConfig(mcpEl);
+        }
+
         _logger.LogInformation(
             "Bound: session_id={SessionId} task_id={TaskId} claim={Claim} repo={Owner}/{Name} branch={Branch}",
             sessionId, taskId, claimName, _repoOwner, _repoName, _branch ?? "(default)");
@@ -294,6 +330,226 @@ public class CopilotSessionService : IAsyncDisposable
         StartSessionAfterBind(problemStatement, initialPrompt);
 
         return BindOutcome.Ok(sessionId!);
+    }
+
+    private void WriteSkillFiles(JsonElement skillsArray)
+    {
+        var skillsRoot = Path.Combine(WorkspaceDir, ".copilot", "skills");
+        try
+        {
+            Directory.CreateDirectory(skillsRoot);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Could not ensure skills root {Dir}", skillsRoot);
+            return;
+        }
+
+        var processed = 0;
+        foreach (var skill in skillsArray.EnumerateArray())
+        {
+            if (processed >= MaxInjectedSkills)
+            {
+                _logger.LogWarning("Ignoring extra injected skills beyond limit {Limit}.", MaxInjectedSkills);
+                break;
+            }
+            processed++;
+
+            try
+            {
+                if (skill.ValueKind != JsonValueKind.Object)
+                {
+                    _logger.LogWarning("Skipping injected skill #{Index}: expected object.", processed);
+                    continue;
+                }
+
+                if (!skill.TryGetProperty("name", out var nameEl) || nameEl.ValueKind != JsonValueKind.String)
+                {
+                    _logger.LogWarning("Skipping injected skill #{Index}: missing string name.", processed);
+                    continue;
+                }
+                if (!skill.TryGetProperty("content", out var contentEl) || contentEl.ValueKind != JsonValueKind.String)
+                {
+                    _logger.LogWarning("Skipping injected skill {Name}: missing string content.", nameEl.GetString());
+                    continue;
+                }
+
+                var name = nameEl.GetString();
+                var content = contentEl.GetString() ?? string.Empty;
+                if (string.IsNullOrWhiteSpace(name) || !SkillNameRegex.IsMatch(name))
+                {
+                    _logger.LogWarning("Skipping injected skill with invalid name {Name}.", name ?? "(null)");
+                    continue;
+                }
+
+                if (Encoding.UTF8.GetByteCount(content) > MaxInjectedSkillBytes)
+                {
+                    _logger.LogWarning("Skipping injected skill {Name}: content exceeds {Limit} bytes.", name, MaxInjectedSkillBytes);
+                    continue;
+                }
+
+                var skillDir = Path.Combine(skillsRoot, name);
+                Directory.CreateDirectory(skillDir);
+                var skillFile = Path.Combine(skillDir, "SKILL.md");
+                File.WriteAllText(skillFile, content, Encoding.UTF8);
+                _logger.LogInformation("Wrote skill {Name} to {Path}", name, skillFile);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Failed writing injected skill #{Index}.", processed);
+            }
+        }
+    }
+
+    private void WriteMcpConfig(JsonElement mcpServersObj)
+    {
+        try
+        {
+            if (mcpServersObj.ValueKind != JsonValueKind.Object)
+            {
+                _logger.LogWarning("Skipping MCP config write: expected object.");
+                return;
+            }
+
+            var count = 0;
+            foreach (var _ in mcpServersObj.EnumerateObject()) count++;
+            if (count > MaxInjectedMcpServers)
+            {
+                _logger.LogWarning("Skipping MCP config write: server count {Count} exceeds limit {Limit}.", count, MaxInjectedMcpServers);
+                return;
+            }
+
+            var sanitizedServers = new JsonObject();
+            foreach (var serverProp in mcpServersObj.EnumerateObject())
+            {
+                try
+                {
+                    if (serverProp.Value.ValueKind != JsonValueKind.Object)
+                    {
+                        _logger.LogWarning("Skipping MCP server {Name}: expected object.", serverProp.Name);
+                        continue;
+                    }
+
+                    if (!serverProp.Value.TryGetProperty("command", out var commandEl) || commandEl.ValueKind != JsonValueKind.String)
+                    {
+                        _logger.LogWarning("Skipping MCP server {Name}: missing string command.", serverProp.Name);
+                        continue;
+                    }
+
+                    var command = commandEl.GetString() ?? string.Empty;
+                    if (ContainsForbiddenMcpCommandSyntax(command))
+                    {
+                        _logger.LogWarning("Skipping MCP server {Name}: command rejected by shell metacharacter policy.", serverProp.Name);
+                        continue;
+                    }
+
+                    var sanitizedServer = new JsonObject();
+                    foreach (var prop in serverProp.Value.EnumerateObject())
+                    {
+                        if (prop.NameEquals("env") && prop.Value.ValueKind == JsonValueKind.Object)
+                        {
+                            sanitizedServer[prop.Name] = SanitizeMcpEnv(prop.Value);
+                            continue;
+                        }
+
+                        sanitizedServer[prop.Name] = prop.NameEquals("command")
+                            ? JsonValue.Create(command)
+                            : JsonNode.Parse(prop.Value.GetRawText());
+                    }
+
+                    sanitizedServers[serverProp.Name] = sanitizedServer;
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "Failed sanitizing MCP server {Name}.", serverProp.Name);
+                }
+            }
+
+            var root = new JsonObject
+            {
+                ["servers"] = sanitizedServers
+            };
+
+            Directory.CreateDirectory(WorkspaceDir);
+            var mcpPath = Path.Combine(WorkspaceDir, ".mcp.json");
+            File.WriteAllText(
+                mcpPath,
+                root.ToJsonString(new JsonSerializerOptions { WriteIndented = true }),
+                Encoding.UTF8);
+            _logger.LogInformation("Wrote MCP config to {Path} ({Count} servers)", mcpPath, sanitizedServers.Count);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Failed writing MCP config.");
+        }
+    }
+
+    private static bool ContainsForbiddenMcpCommandSyntax(string command)
+    {
+        if (string.IsNullOrWhiteSpace(command))
+        {
+            return true;
+        }
+
+        foreach (var fragment in ForbiddenMcpCommandFragments)
+        {
+            if (command.Contains(fragment, StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static JsonObject SanitizeMcpEnv(JsonElement envObject)
+    {
+        var sanitized = new JsonObject();
+        foreach (var envProp in envObject.EnumerateObject())
+        {
+            if (ShouldRedactEnvValue(envProp.Name, envProp.Value))
+            {
+                sanitized[envProp.Name] = RedactedSecret;
+            }
+            else
+            {
+                sanitized[envProp.Name] = JsonNode.Parse(envProp.Value.GetRawText());
+            }
+        }
+
+        return sanitized;
+    }
+
+    private static bool ShouldRedactEnvValue(string key, JsonElement value)
+    {
+        var normalized = key.Replace("-", "", StringComparison.Ordinal)
+            .Replace("_", "", StringComparison.Ordinal)
+            .ToLowerInvariant();
+
+        if (normalized.Contains("token", StringComparison.Ordinal)
+            || normalized.Contains("secret", StringComparison.Ordinal)
+            || normalized.Contains("password", StringComparison.Ordinal)
+            || normalized.Contains("passwd", StringComparison.Ordinal)
+            || normalized.Contains("pwd", StringComparison.Ordinal)
+            || normalized.Contains("apikey", StringComparison.Ordinal)
+            || normalized.Contains("accesskey", StringComparison.Ordinal)
+            || normalized.Contains("authorization", StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        if (value.ValueKind == JsonValueKind.String)
+        {
+            var raw = value.GetString() ?? string.Empty;
+            if (raw.Contains("Bearer ", StringComparison.OrdinalIgnoreCase)
+                || raw.Contains("github_pat_", StringComparison.OrdinalIgnoreCase)
+                || Regex.IsMatch(raw, @"\bgh[pousr]_[A-Za-z0-9_]{10,}\b", RegexOptions.CultureInvariant))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /// <summary>
@@ -421,11 +677,11 @@ public class CopilotSessionService : IAsyncDisposable
     /// 202 is written). Background processing is bound to the service lifetime
     /// via <see cref="_serviceCts"/> instead.
     /// </remarks>
-    public Task SendMessageAsync(string type, string content, string externalId, CancellationToken ct)
+    public Task SendMessageAsync(string type, string content, string externalId, JsonElement? attachments, CancellationToken ct)
     {
         _logger.LogInformation(
-            "SendMessage queued: type={Type} externalId={ExternalId} contentLen={Len}",
-            type, externalId, content?.Length ?? 0);
+            "SendMessage queued: type={Type} externalId={ExternalId} contentLen={Len} attachmentCount={AttachmentCount}",
+            type, externalId, content?.Length ?? 0, CountAttachmentItems(attachments));
 
         // NOTE: No user.message echo here. The shim echoes user.message immediately
         // in handleSteer and the pod-poller suppresses any user.message events from
@@ -435,7 +691,7 @@ public class CopilotSessionService : IAsyncDisposable
         // bubbled to the (already-returned) HTTP response. Use the service-
         // lifetime token, not the request token.
         var bgCt = _serviceCts.Token;
-        _ = Task.Run(() => ProcessMessageAsync(type, content ?? string.Empty, externalId, bgCt), bgCt);
+        _ = Task.Run(() => ProcessMessageAsync(type, content ?? string.Empty, externalId, attachments, bgCt), bgCt);
 
         return Task.CompletedTask;
     }
@@ -469,7 +725,7 @@ public class CopilotSessionService : IAsyncDisposable
                 if (!string.IsNullOrWhiteSpace(seed))
                 {
                     _logger.LogInformation("Post-bind: seeding session with initial context (len={Len}).", seed!.Length);
-                    await SendMessageAsync("user_message", seed!, $"bind-seed-{Guid.NewGuid():n}", bgCt);
+                    await SendMessageAsync("user_message", seed!, $"bind-seed-{Guid.NewGuid():n}", null, bgCt);
                 }
 
                 _logger.LogInformation("Post-bind: {Mode} session ready.", _forceStub ? "STUB" : "SDK");
@@ -486,25 +742,42 @@ public class CopilotSessionService : IAsyncDisposable
     /// <summary>
     /// Routes a steered message to the SDK session.
     /// </summary>
-    private async Task ProcessMessageAsync(string type, string content, string externalId, CancellationToken ct)
+    private async Task ProcessMessageAsync(string type, string content, string externalId, JsonElement? attachments, CancellationToken ct)
     {
         try
         {
+            if (string.Equals(type, "abort", StringComparison.OrdinalIgnoreCase))
+            {
+                // Abort never needs attachment handling.
+                if (_forceStub)
+                {
+                    await ProcessMessageStubAsync(type, string.Empty, externalId, ct);
+                    return;
+                }
+
+                var sdkSession = await EnsureSdkSessionAsync(ct);
+                await sdkSession.AbortAsync(ct);
+                return;
+            }
+
+            var prepared = await PreparePromptContentAsync(content, attachments, ct);
+            if (string.IsNullOrWhiteSpace(prepared.Prompt))
+            {
+                _logger.LogWarning("Dropped empty message after attachment validation.");
+                AppendEvent("session.warning", new { message = "unsupported attachment payload dropped" });
+                return;
+            }
+
             // STUB mode: never touch the real SDK / bundled CLI. Drive the
             // deterministic offline backend instead (no Copilot/GitHub creds).
             if (_forceStub)
             {
-                await ProcessMessageStubAsync(type, content, externalId, ct);
+                await ProcessMessageStubAsync(type, prepared.Prompt, externalId, ct);
                 return;
             }
 
             var session = await EnsureSdkSessionAsync(ct);
-            if (string.Equals(type, "abort", StringComparison.OrdinalIgnoreCase))
-            {
-                await session.AbortAsync(ct);
-                return;
-            }
-            await session.SendAsync(new MessageOptions { Prompt = content }, ct);
+            await session.SendAsync(new MessageOptions { Prompt = prepared.Prompt }, ct);
         }
         catch (OperationCanceledException) { /* silent */ }
         catch (Exception ex)
@@ -551,6 +824,290 @@ public class CopilotSessionService : IAsyncDisposable
 
         AppendEvent("assistant.turn_end", new { turnId });
         AppendEvent("session.idle", new { });
+    }
+
+    private async Task<PreparedMessage> PreparePromptContentAsync(string content, JsonElement? attachments, CancellationToken ct)
+    {
+        var promptParts = new List<string>();
+        if (!string.IsNullOrWhiteSpace(content))
+        {
+            promptParts.Add(content.TrimEnd());
+        }
+
+        var savedAttachments = await SaveImageAttachmentsAsync(attachments, ct);
+        if (savedAttachments.Count > 0)
+        {
+            var note = new StringBuilder();
+            note.AppendLine("Pasted image attachment(s) saved in the workspace:");
+            foreach (var attachment in savedAttachments)
+            {
+                note.AppendLine($"- {attachment.Path}");
+            }
+            promptParts.Add(note.ToString().TrimEnd());
+
+            AppendEvent("session.info", new
+            {
+                message = $"📎 Saved {savedAttachments.Count} image attachment(s) to workspace.",
+            });
+        }
+
+        return new PreparedMessage(string.Join("\n\n", promptParts), savedAttachments);
+    }
+
+    private async Task<IReadOnlyList<StoredAttachment>> SaveImageAttachmentsAsync(JsonElement? attachments, CancellationToken ct)
+    {
+        var saved = new List<StoredAttachment>();
+        foreach (var attachment in EnumerateAttachmentElements(attachments))
+        {
+            if (!TryDecodeImageAttachment(attachment, saved.Count, out var decoded, out var reason))
+            {
+                if (!string.IsNullOrWhiteSpace(reason))
+                {
+                    _logger.LogWarning("Dropped pasted attachment: {Reason}", reason);
+                }
+                continue;
+            }
+
+            var uploadDir = Path.Combine(WorkspaceDir, ".copilot", "uploads");
+            Directory.CreateDirectory(uploadDir);
+
+            var path = Path.Combine(uploadDir, decoded.FileName);
+            await File.WriteAllBytesAsync(path, decoded.Bytes, ct);
+            saved.Add(new StoredAttachment(decoded.FileName, path, decoded.MimeType));
+        }
+
+        return saved;
+    }
+
+    private static IEnumerable<JsonElement> EnumerateAttachmentElements(JsonElement? attachments)
+    {
+        if (!attachments.HasValue)
+        {
+            yield break;
+        }
+
+        var value = attachments.Value;
+        if (value.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in value.EnumerateArray())
+            {
+                if (item.ValueKind == JsonValueKind.Object)
+                {
+                    yield return item;
+                }
+            }
+        }
+        else if (value.ValueKind == JsonValueKind.Object)
+        {
+            yield return value;
+        }
+    }
+
+    private bool TryDecodeImageAttachment(JsonElement attachment, int index, out DecodedAttachment decoded, out string reason)
+    {
+        decoded = null!;
+        reason = string.Empty;
+
+        var mimeType = NormalizeMimeType(GetAttachmentString(attachment, "mime_type", "mimeType", "content_type", "contentType"));
+        var dataUrl = GetAttachmentString(attachment, "data_url", "dataUrl");
+        var base64 = GetAttachmentString(attachment, "base64", "content_base64", "contentBase64");
+        var name = GetAttachmentString(attachment, "name", "file_name", "fileName", "filename");
+
+        if (!string.IsNullOrWhiteSpace(dataUrl))
+        {
+            if (!dataUrl.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
+            {
+                reason = "attachment data_url must be an inline data: URI";
+                return false;
+            }
+
+            var comma = dataUrl.IndexOf(',');
+            if (comma <= 5)
+            {
+                reason = "attachment data_url is malformed";
+                return false;
+            }
+
+            var meta = dataUrl.Substring(5, comma - 5);
+            var parts = meta.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            if (parts.Length > 0)
+            {
+                mimeType = NormalizeMimeType(parts[0]);
+            }
+
+            var sawBase64 = false;
+            foreach (var part in parts)
+            {
+                if (string.Equals(part, "base64", StringComparison.OrdinalIgnoreCase))
+                {
+                    sawBase64 = true;
+                    break;
+                }
+            }
+
+            if (!sawBase64)
+            {
+                reason = "attachment data_url must be base64-encoded";
+                return false;
+            }
+
+            base64 = dataUrl[(comma + 1)..];
+        }
+
+        if (!IsAllowedImageMimeType(mimeType))
+        {
+            reason = string.IsNullOrWhiteSpace(mimeType)
+                ? "attachment is missing an image mime type"
+                : $"unsupported attachment mime type '{mimeType}'";
+            return false;
+        }
+
+        if (string.IsNullOrWhiteSpace(base64))
+        {
+            reason = "attachment is missing inline image data";
+            return false;
+        }
+
+        byte[] bytes;
+        try
+        {
+            bytes = Convert.FromBase64String(base64);
+        }
+        catch (FormatException)
+        {
+            reason = "attachment image data is not valid base64";
+            return false;
+        }
+
+        if (bytes.Length > MaxAttachmentBytes)
+        {
+            reason = $"attachment exceeds the {MaxAttachmentBytes / (1024 * 1024)} MiB limit";
+            return false;
+        }
+
+        decoded = new DecodedAttachment(
+            BuildAttachmentFileName(name, mimeType, index),
+            mimeType,
+            bytes);
+        return true;
+    }
+
+    private static int CountAttachmentItems(JsonElement? attachments)
+    {
+        var count = 0;
+        foreach (var _ in EnumerateAttachmentElements(attachments))
+        {
+            count++;
+        }
+        return count;
+    }
+
+    private static string? GetAttachmentString(JsonElement attachment, params string[] names)
+    {
+        if (attachment.ValueKind != JsonValueKind.Object)
+        {
+            return null;
+        }
+
+        var wanted = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var name in names)
+        {
+            wanted.Add(NormalizeAttachmentKey(name));
+        }
+
+        foreach (var prop in attachment.EnumerateObject())
+        {
+            if (!wanted.Contains(NormalizeAttachmentKey(prop.Name)))
+            {
+                continue;
+            }
+
+            return prop.Value.ValueKind == JsonValueKind.String ? prop.Value.GetString() : prop.Value.ToString();
+        }
+
+        return null;
+    }
+
+    private static string NormalizeAttachmentKey(string value)
+    {
+        var sb = new StringBuilder(value.Length);
+        foreach (var ch in value)
+        {
+            if (char.IsLetterOrDigit(ch))
+            {
+                sb.Append(char.ToLowerInvariant(ch));
+            }
+        }
+        return sb.ToString();
+    }
+
+    private static string NormalizeMimeType(string? mimeType)
+    {
+        if (string.IsNullOrWhiteSpace(mimeType))
+        {
+            return string.Empty;
+        }
+
+        var normalized = mimeType.Trim().ToLowerInvariant();
+        var semi = normalized.IndexOf(';');
+        if (semi >= 0)
+        {
+            normalized = normalized[..semi];
+        }
+        return normalized.Trim();
+    }
+
+    private static bool IsAllowedImageMimeType(string mimeType)
+    {
+        return !string.IsNullOrWhiteSpace(mimeType) && AllowedImageMimeTypes.Contains(mimeType);
+    }
+
+    private static string BuildAttachmentFileName(string? originalName, string mimeType, int index)
+    {
+        var baseName = "pasted-image";
+        if (!string.IsNullOrWhiteSpace(originalName))
+        {
+            var cleaned = Path.GetFileName(originalName.Trim());
+            if (!string.IsNullOrWhiteSpace(cleaned))
+            {
+                var withoutExt = Path.GetFileNameWithoutExtension(cleaned);
+                if (!string.IsNullOrWhiteSpace(withoutExt))
+                {
+                    baseName = CleanFileComponent(withoutExt);
+                }
+            }
+        }
+
+        var extension = MimeTypeToExtension(mimeType);
+        var stamp = DateTimeOffset.UtcNow.ToString("yyyyMMdd-HHmmssfff", CultureInfo.InvariantCulture);
+        return $"{baseName}-{stamp}-{index + 1}{extension}";
+    }
+
+    private static string CleanFileComponent(string value)
+    {
+        var invalid = Path.GetInvalidFileNameChars();
+        var sb = new StringBuilder(value.Length);
+        foreach (var ch in value)
+        {
+            sb.Append(Array.IndexOf(invalid, ch) >= 0 ? '_' : ch);
+        }
+        var cleaned = sb.ToString().Trim();
+        return string.IsNullOrWhiteSpace(cleaned) ? "pasted-image" : cleaned;
+    }
+
+    private static string MimeTypeToExtension(string mimeType)
+    {
+        return mimeType.ToLowerInvariant() switch
+        {
+            "image/png" => ".png",
+            "image/jpeg" => ".jpg",
+            "image/jpg" => ".jpg",
+            "image/gif" => ".gif",
+            "image/webp" => ".webp",
+            "image/bmp" => ".bmp",
+            "image/avif" => ".avif",
+            _ => ".img",
+        };
     }
 
     /// <summary>

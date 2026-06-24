@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.Json;
 using System.Text.Json.Serialization;
 using CopilotSession;
 
@@ -33,7 +34,7 @@ var logger = app.Services.GetRequiredService<ILogger<Program>>();
 // exactly once and never re-bound. Returns 503 while the hash annotation has not
 // propagated yet (kubelet refresh lag) so the shim retries. See bind-contract.md.
 // Body: { session_id, task_id, claim_name, github_token, repository{owner,name},
-//         branch?, problem_statement?, initial_prompt? }
+//         branch?, problem_statement?, initial_prompt?, skills?, mcp_servers? }
 // --------------------------------------------------------------------------
 app.MapPost("/bind", (BindRequest req, HttpRequest http, CopilotSessionService session) =>
 {
@@ -63,7 +64,9 @@ app.MapPost("/bind", (BindRequest req, HttpRequest http, CopilotSessionService s
         req.Repository?.Name,
         req.Branch,
         req.ProblemStatement,
-        req.InitialPrompt);
+        req.InitialPrompt,
+        req.Skills,
+        req.McpServers);
 
     return Results.Json(outcome.Body, statusCode: outcome.StatusCode);
 });
@@ -72,7 +75,8 @@ app.MapPost("/bind", (BindRequest req, HttpRequest http, CopilotSessionService s
 // POST /message — shim forwards a steered user message. Processing is async;
 // we accept and return 202 immediately. Pre-bind the pod has no credential, so
 // it returns 409 Conflict (not bound).
-// Body: { type: "user_message", content: "...", external_id: "..." }
+// Body: { type: "user_message", content: "...", external_id: "...",
+//         attachments?: [ { mime_type, data_url|base64, name? } ] }
 // --------------------------------------------------------------------------
 app.MapPost("/message", async (MessageRequest req, CopilotSessionService session, CancellationToken ct) =>
 {
@@ -81,15 +85,19 @@ app.MapPost("/message", async (MessageRequest req, CopilotSessionService session
         return Results.Json(new { error = "not bound" }, statusCode: StatusCodes.Status409Conflict);
     }
 
-    if (req is null || string.IsNullOrEmpty(req.Content))
+    var hasContent = !string.IsNullOrWhiteSpace(req?.Content);
+    var hasAttachments = req?.Attachments.HasValue == true &&
+        req.Attachments.Value.ValueKind is JsonValueKind.Array or JsonValueKind.Object;
+
+    if (req is null || (!hasContent && !hasAttachments))
     {
-        return Results.BadRequest(new { error = "missing 'content'" });
+        return Results.BadRequest(new { error = "missing 'content' or 'attachments'" });
     }
 
     var type = string.IsNullOrEmpty(req.Type) ? "user_message" : req.Type;
     var externalId = req.ExternalId ?? string.Empty;
 
-    await session.SendMessageAsync(type, req.Content, externalId, ct);
+    await session.SendMessageAsync(type, req.Content ?? string.Empty, externalId, req.Attachments, ct);
     return Results.Accepted(value: new { status = "accepted" });
 });
 
@@ -145,7 +153,8 @@ namespace CopilotSession
     public record MessageRequest(
         [property: System.Text.Json.Serialization.JsonPropertyName("type")] string? Type,
         [property: System.Text.Json.Serialization.JsonPropertyName("content")] string? Content,
-        [property: System.Text.Json.Serialization.JsonPropertyName("external_id")] string? ExternalId);
+        [property: System.Text.Json.Serialization.JsonPropertyName("external_id")] string? ExternalId,
+        [property: System.Text.Json.Serialization.JsonPropertyName("attachments")] JsonElement? Attachments);
 
     /// <summary>
     /// Body of <c>POST /bind</c> (bind-contract §1.2). The bind token is NOT here —
@@ -160,7 +169,9 @@ namespace CopilotSession
         [property: JsonPropertyName("repository")] BindRepository? Repository,
         [property: JsonPropertyName("branch")] string? Branch,
         [property: JsonPropertyName("problem_statement")] string? ProblemStatement,
-        [property: JsonPropertyName("initial_prompt")] string? InitialPrompt);
+        [property: JsonPropertyName("initial_prompt")] string? InitialPrompt,
+        [property: JsonPropertyName("skills")] JsonElement? Skills,
+        [property: JsonPropertyName("mcp_servers")] JsonElement? McpServers);
 
     /// <summary>Repository target inside the <see cref="BindRequest"/>.</summary>
     public record BindRepository(
